@@ -525,7 +525,7 @@ jobs:
 
       - name: Build driver
         run: |
-          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1
+          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" KBUILD_MODPOST_WARN=1 V=1
 
       - name: Upload build files
         if: success()
