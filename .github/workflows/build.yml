@@ -7,7 +7,7 @@ name: RTL8191SU driver build test
       - main
 
 jobs:
-  build:
+  b
     runs-on: ubuntu-24.04
 
     steps:
