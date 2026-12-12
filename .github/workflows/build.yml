@@ -65,14 +65,14 @@ jobs:
             -e 's/sta->bandwidth/sta->deflink.bandwidth/g' \
             -e 's/sta->vht_cap/sta->deflink.vht_cap/g' {} +
 
-      - name: Fix RTL8192SE RX and DMA API
+      - name: Fix RTL8192 RX and mac80211 API
         run: |
           set -e
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          root = Path("rtl8192su/rtlwifi/rtl8192se")
+          root = Path("rtl8192su/rtlwifi")
 
           for path in root.rglob("*"):
               if path.suffix not in (".c", ".h"):
@@ -87,6 +87,11 @@ jobs:
               source = source.replace(
                   "rx_status->flag |= RX_FLAG_HT;",
                   "rx_status->encoding = RX_ENC_HT;"
+              )
+
+              source = source.replace(
+                  "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
+                  "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
               )
 
               source = re.sub(
