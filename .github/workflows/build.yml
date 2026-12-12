@@ -34,7 +34,7 @@ jobs:
           set -e
           cd linux
           make x86_64_defconfig
-          scripts/kconfig/merge_config.sh -m -O . .config \
+          scripts/kconfig/merge_config.sh -m -O .config .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support.config" \
@@ -64,6 +64,63 @@ jobs:
             -e 's/sta->supp_rates/sta->deflink.supp_rates/g' \
             -e 's/sta->bandwidth/sta->deflink.bandwidth/g' \
             -e 's/sta->vht_cap/sta->deflink.vht_cap/g' {} +
+
+      - name: Fix RTL8192SE RX and DMA API
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          root = Path("rtl8192su/rtlwifi/rtl8192se")
+
+          for path in root.rglob("*"):
+              if path.suffix not in (".c", ".h"):
+                  continue
+
+              source = path.read_text(errors="replace")
+
+              source = source.replace(
+                  "rx_status->flag |= RX_FLAG_40MHZ;",
+                  "rx_status->bw = RATE_INFO_BW_40;"
+              )
+              source = source.replace(
+                  "rx_status->flag |= RX_FLAG_HT;",
+                  "rx_status->encoding = RX_ENC_HT;"
+              )
+
+              source = re.sub(
+                  r'\bpci_map_single\(\s*([^,]+),',
+                  r'dma_map_single(&\1->dev,',
+                  source
+              )
+              source = re.sub(
+                  r'\bpci_unmap_single\(\s*([^,]+),',
+                  r'dma_unmap_single(&\1->dev,',
+                  source
+              )
+              source = re.sub(
+                  r'\bpci_dma_mapping_error\(\s*([^,]+),',
+                  r'dma_mapping_error(&\1->dev,',
+                  source
+              )
+              source = re.sub(
+                  r'\bpci_map_page\(\s*([^,]+),',
+                  r'dma_map_page(&\1->dev,',
+                  source
+              )
+              source = re.sub(
+                  r'\bpci_unmap_page\(\s*([^,]+),',
+                  r'dma_unmap_page(&\1->dev,',
+                  source
+              )
+
+              source = source.replace("PCI_DMA_TODEVICE", "DMA_TO_DEVICE")
+              source = source.replace("PCI_DMA_FROMDEVICE", "DMA_FROM_DEVICE")
+              source = source.replace("PCI_DMA_BIDIRECTIONAL", "DMA_BIDIRECTIONAL")
+
+              path.write_text(source)
+          PY
 
       - name: Build driver
         run: |
