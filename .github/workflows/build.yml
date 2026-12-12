@@ -1,3 +1,4 @@
+
 name: RTL8191SU driver build test
 
 'on':
@@ -49,6 +50,9 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
+
+          scripts/config --set-str LOCALVERSION "-haos"
+          scripts/config --disable LOCALVERSION_AUTO
 
           make olddefconfig
 
