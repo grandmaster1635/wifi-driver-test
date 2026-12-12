@@ -51,10 +51,18 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
 
-          scripts/config --set-str LOCALVERSION "-haos"
+          scripts/config --set-str LOCALVERSION ""
           scripts/config --disable LOCALVERSION_AUTO
 
+          echo "-haos" > localversion
+
           make olddefconfig
+
+          echo "CONFIG_LOCALVERSION:"
+          grep CONFIG_LOCALVERSION .config || true
+
+          echo "Local version file:"
+          cat localversion
 
           echo "Kernel release:"
           make -s kernelrelease
