@@ -42,10 +42,15 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
+
           scripts/config --set-str LOCALVERSION ""
           scripts/config --disable LOCALVERSION_AUTO
+          scripts/config --disable WERROR
+
           echo "-haos" > localversion
           make olddefconfig
+
+          grep -q '^# CONFIG_WERROR is not set' .config
           test "$(make -s kernelrelease)" = "6.18.58-haos"
 
       - name: Build kernel symbols
@@ -130,7 +135,7 @@ jobs:
       - name: Build driver
         run: |
           set -e
-          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1 KCFLAGS="-Wno-error -Wno-error=missing-prototypes"
+          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1 KCFLAGS="-Wno-error"
 
       - name: Check module version
         run: |
