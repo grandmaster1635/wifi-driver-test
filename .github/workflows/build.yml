@@ -29,11 +29,51 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/chunkeey/rtl8192su.git rtl8192su
 
-      - name: Disable RTL8192SE
+      - name: Build only RTL8192SU USB driver
         run: |
-          find rtl8192su -name 'Makefile' -type f -exec sed -i \
-            -E 's/(CONFIG_RTL8192SE[[:space:]]*[:?+]?=)[[:space:]]*m/\1n/g' {} +
-          sed -i '/rtl8192se/d' rtl8192su/rtlwifi/Makefile
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("rtl8192su/rtlwifi/Makefile")
+          lines = p.read_text().splitlines()
+
+          disabled = (
+              "CONFIG_RTLWIFI_PCI",
+              "CONFIG_RTL8192C_COMMON",
+              "CONFIG_RTL8192CE",
+              "CONFIG_RTL8192CU",
+              "CONFIG_RTL8192SE",
+              "CONFIG_RTL8192DE",
+              "CONFIG_RTL8723AE",
+              "CONFIG_RTL8723BE",
+              "CONFIG_RTL8188EE",
+              "CONFIG_RTLBTCOEXIST",
+              "CONFIG_RTL8723_COMMON",
+              "CONFIG_RTL8821AE",
+              "CONFIG_RTL8192EE",
+          )
+
+          output = []
+          for line in lines:
+              if any("$(%s)" % name in line for name in disabled):
+                  continue
+              output.append(line)
+
+          p.write_text("\n".join(output) + "\n")
+
+          result = p.read_text()
+
+          if "CONFIG_RTL8192SU" not in result:
+              raise SystemExit("ERROR: RTL8192SU target was removed")
+
+          if "CONFIG_RTLWIFI_USB" not in result:
+              raise SystemExit("ERROR: USB transport was removed")
+
+          if "CONFIG_RTLWIFI_PCI" in result or "CONFIG_RTL8723BE" in result:
+              raise SystemExit("ERROR: unrelated PCI driver remains enabled")
+
+          print("Only RTL8192SU USB driver remains enabled")
+          PY
 
       - name: Prepare exact HAOS kernel configuration
         run: |
@@ -116,12 +156,19 @@ jobs:
 
           if old_init not in s:
               raise SystemExit("ERROR: timer initialization block not found")
+
           s = s.replace(old_init, new_init, 1)
 
           old_delete = "del_timer_sync(&rtlpriv->works.watchdog_timer);"
+
           if old_delete not in s:
               raise SystemExit("ERROR: del_timer_sync call not found")
-          s = s.replace(old_delete, "timer_delete_sync(&rtlpriv->works.watchdog_timer);", 1)
+
+          s = s.replace(
+              old_delete,
+              "timer_delete_sync(&rtlpriv->works.watchdog_timer);",
+              1
+          )
 
           old_watchdog = """void rtl_watch_dog_timer_callback(unsigned long data)
           {
@@ -135,6 +182,7 @@ jobs:
 
           if old_watchdog not in s:
               raise SystemExit("ERROR: watchdog callback not found")
+
           s = s.replace(old_watchdog, new_watchdog, 1)
 
           old_retry = """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
@@ -150,6 +198,7 @@ jobs:
 
           if old_retry not in s:
               raise SystemExit("ERROR: retry timer callback not found")
+
           s = s.replace(old_retry, new_retry, 1)
 
           if "#include <linux/timer.h>" not in s:
@@ -168,8 +217,17 @@ jobs:
           if old_decl1 not in h or old_decl2 not in h:
               raise SystemExit("ERROR: old timer declarations not found")
 
-          h = h.replace(old_decl1, "void rtl_watch_dog_timer_callback(struct timer_list *timer);", 1)
-          h = h.replace(old_decl2, "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);", 1)
+          h = h.replace(
+              old_decl1,
+              "void rtl_watch_dog_timer_callback(struct timer_list *timer);",
+              1
+          )
+
+          h = h.replace(
+              old_decl2,
+              "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);",
+              1
+          )
 
           if any(x in s for x in ("setup_timer(", "del_timer_sync(", "from_timer(")):
               raise SystemExit("ERROR: old timer API remains")
@@ -182,6 +240,7 @@ jobs:
 
           base.write_text(s)
           header.write_text(h)
+
           print("Timer API conversion verified")
           PY
 
@@ -208,6 +267,7 @@ jobs:
               s = s.replace(old, new)
 
           p.write_text(s)
+
           print("mac80211 compatibility changes verified")
           PY
 
@@ -281,6 +341,7 @@ jobs:
           )
 
           p.write_text(s)
+
           print("core.c compatibility changes applied")
           PY
 
@@ -311,6 +372,7 @@ jobs:
               s = s.replace("/*fall through*/", "fallthrough;")
 
           p.write_text(s)
+
           print("Time API and fallthrough fixes applied")
           PY
 
@@ -353,13 +415,16 @@ jobs:
                   r"rtlpriv->mac80211\.assoc_id\s*,\s*false\s*\)",
                   s
               )
+
               if not already_fixed:
                   raise SystemExit("ERROR: ieee80211_check_tim call not found")
+
               print("ieee80211_check_tim already fixed")
           else:
               print("ieee80211_check_tim API fixed")
 
           p.write_text(s)
+
           print("ps.c API fixes verified")
           PY
 
@@ -394,6 +459,7 @@ jobs:
               "static void *rtl_rate_alloc(struct ieee80211_hw *hw, "
               "struct dentry *debugfsdir)"
           )
+
           new = "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
 
           if old not in s:
@@ -402,6 +468,7 @@ jobs:
           s = s.replace(old, new, 1)
 
           p.write_text(s)
+
           print("Rate control API fixes applied")
           PY
 
@@ -422,6 +489,7 @@ jobs:
               raise SystemExit("ERROR: regd.c condition not found")
 
           p.write_text(s)
+
           print("regd.c warning fixed")
           PY
 
@@ -451,6 +519,7 @@ jobs:
           ]
 
           marker = "/* Linux 6.18 PCI DMA compatibility */"
+
           if marker not in s:
               s = s.replace(
                   "#include <linux/dma-mapping.h>",
@@ -459,6 +528,7 @@ jobs:
               )
 
           p.write_text(s)
+
           print("PCI DMA compatibility fixes applied")
           PY
 
@@ -486,6 +556,7 @@ jobs:
               )
 
           marker = "/* Linux 6.18 PCI DMA compatibility */"
+
           if marker not in s:
               raise SystemExit("ERROR: PCI DMA compatibility marker not found")
 
@@ -572,12 +643,14 @@ jobs:
               raise SystemExit("ERROR: legacy beacon tasklet_init remains")
 
           p.write_text(s)
+
           print("PCI DMA, beacon and tasklet API fixes verified")
           PY
 
       - name: Build driver
         run: |
           set -e
+
           make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1
 
           echo "Checking module files:"
