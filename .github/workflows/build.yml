@@ -21,15 +21,20 @@ jobs:
         run: |
           git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
 
+      - name: Restore kernel cache
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: linux
+          key: haos-kernel-6.18.58-haos-x86_64-v1
+
       - name: Download Linux kernel
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
-      - name: Download RTL8191SU driver
-        run: |
-          git clone --depth 1 https://github.com/chunkeey/rtl8192su.git rtl8192su
-
       - name: Prepare kernel configuration
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -e
           cd linux
@@ -54,11 +59,25 @@ jobs:
           test "$(make -s kernelrelease)" = "6.18.58-haos"
 
       - name: Build kernel symbols
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -e
           cd linux
           make -j"$(nproc)" bzImage modules
           test -f Module.symvers
+
+      - name: Verify restored kernel cache
+        if: steps.kernel-cache.outputs.cache-hit == 'true'
+        run: |
+          set -e
+          cd linux
+          test -f Module.symvers
+          test "$(make -s kernelrelease)" = "6.18.58-haos"
+          echo "Kernel cache restored successfully"
+
+      - name: Download RTL8191SU driver
+        run: |
+          git clone --depth 1 https://github.com/chunkeey/rtl8192su.git rtl8192su
 
       - name: Fix Linux 6.18 compatibility
         run: |
@@ -93,7 +112,6 @@ jobs:
                   "rx_status->flag |= RX_FLAG_HT;",
                   "rx_status->encoding = RX_ENC_HT;"
               )
-
               source = source.replace(
                   "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
                   "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
@@ -138,8 +156,7 @@ jobs:
           make -C rtl8192su \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1 \
-            KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes" \
-            KBUILD_CFLAGS="-Wno-error -Wno-unused-variable -Wno-implicit-fallthrough"
+            KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
 
       - name: Check module version
         run: |
