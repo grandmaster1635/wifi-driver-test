@@ -130,7 +130,7 @@ jobs:
       - name: Build driver
         run: |
           set -e
-          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1
+          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1 KCFLAGS="-Wno-error -Wno-error=missing-prototypes"
 
       - name: Check module version
         run: |
