@@ -135,7 +135,11 @@ jobs:
       - name: Build driver
         run: |
           set -e
-          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1 KCFLAGS="-Wno-error"
+          make -C rtl8192su \
+            KSRC="$GITHUB_WORKSPACE/linux" \
+            V=1 \
+            KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes" \
+            KBUILD_CFLAGS="-Wno-error -Wno-unused-variable -Wno-implicit-fallthrough"
 
       - name: Check module version
         run: |
