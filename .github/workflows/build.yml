@@ -62,8 +62,11 @@ jobs:
         run: |
           set -e
           cd linux
+
           make -j"$(nproc)" bzImage modules
+
           test -f Module.symvers
+          test -f .config
 
       - name: Save kernel cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -72,13 +75,23 @@ jobs:
           path: linux
           key: haos-kernel-6.18.58-haos-x86_64-v1
 
-      - name: Verify kernel cache
+      - name: Verify kernel
         run: |
           set -e
           cd linux
+
           test -f Module.symvers
-          test "$(make -s kernelrelease)" = "6.18.58-haos"
-          echo "Kernel cache is ready"
+          test -f .config
+
+          VERSION="$(make -s kernelrelease)"
+          echo "Kernel version: $VERSION"
+
+          if [ "$VERSION" != "6.18.58-haos" ]; then
+            echo "Incorrect kernel version"
+            exit 1
+          fi
+
+          echo "Kernel is ready"
 
       - name: Download RTL8191SU driver
         run: |
@@ -179,10 +192,11 @@ jobs:
           )
 
           if count == 0 and "fall through" not in source:
-              raise SystemExit("Не удалось исправить implicit-fallthrough")
+              raise SystemExit("Failed to patch implicit-fallthrough")
 
           path.write_text(source)
-          print("Linux 6.18 compatibility patches applied")
+
+          print("Compatibility patches applied")
           PY
 
       - name: Build driver
