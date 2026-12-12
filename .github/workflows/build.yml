@@ -26,7 +26,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v1
+          key: haos-kernel-6.18.58-haos-x86_64-v2
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -50,12 +50,19 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
 
+          scripts/config --set-str LOCALVERSION ""
+          scripts/config --disable LOCALVERSION_AUTO
           scripts/config --disable WERROR
+
+          rm -f localversion
           echo "-haos" > localversion
 
           make olddefconfig
 
-          test "$(make -s kernelrelease)" = "6.18.58-haos"
+          VERSION="$(make -s kernelrelease)"
+          echo "Prepared kernel version: $VERSION"
+
+          test "$VERSION" = "6.18.58-haos"
 
       - name: Build kernel symbols
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -68,12 +75,15 @@ jobs:
           test -f Module.symvers
           test -f .config
 
+          VERSION="$(make -s kernelrelease)"
+          test "$VERSION" = "6.18.58-haos"
+
       - name: Save kernel cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v1
+          key: haos-kernel-6.18.58-haos-x86_64-v2
 
       - name: Verify kernel
         run: |
@@ -91,7 +101,7 @@ jobs:
             exit 1
           fi
 
-          echo "Kernel is ready"
+          echo "Kernel cache is ready"
 
       - name: Download RTL8191SU driver
         run: |
