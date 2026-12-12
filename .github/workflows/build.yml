@@ -34,7 +34,7 @@ jobs:
           set -e
           cd linux
           make x86_64_defconfig
-          scripts/kconfig/merge_config.sh -m -O .config .config \
+          scripts/kconfig/merge_config.sh -m -O . .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support.config" \
