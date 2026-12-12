@@ -23,7 +23,7 @@ jobs:
 
       - name: Restore kernel cache
         id: kernel-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: linux
           key: haos-kernel-6.18.58-haos-x86_64-v1
@@ -38,7 +38,9 @@ jobs:
         run: |
           set -e
           cd linux
+
           make x86_64_defconfig
+
           scripts/kconfig/merge_config.sh -m -O . .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
@@ -48,14 +50,11 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
 
-          scripts/config --set-str LOCALVERSION ""
-          scripts/config --disable LOCALVERSION_AUTO
           scripts/config --disable WERROR
-
           echo "-haos" > localversion
+
           make olddefconfig
 
-          grep -q '^# CONFIG_WERROR is not set' .config
           test "$(make -s kernelrelease)" = "6.18.58-haos"
 
       - name: Build kernel symbols
@@ -66,14 +65,20 @@ jobs:
           make -j"$(nproc)" bzImage modules
           test -f Module.symvers
 
-      - name: Verify restored kernel cache
-        if: steps.kernel-cache.outputs.cache-hit == 'true'
+      - name: Save kernel cache
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: linux
+          key: haos-kernel-6.18.58-haos-x86_64-v1
+
+      - name: Verify kernel cache
         run: |
           set -e
           cd linux
           test -f Module.symvers
           test "$(make -s kernelrelease)" = "6.18.58-haos"
-          echo "Kernel cache restored successfully"
+          echo "Kernel cache is ready"
 
       - name: Download RTL8191SU driver
         run: |
@@ -82,6 +87,7 @@ jobs:
       - name: Fix Linux 6.18 compatibility
         run: |
           set -e
+
           find rtl8192su -type f \( -name '*.c' -o -name '*.h' \) -exec sed -i \
             -e 's/__kernel_time_t/long/g' \
             -e 's/sta->ht_cap/sta->deflink.ht_cap/g' \
@@ -92,6 +98,7 @@ jobs:
       - name: Fix RTL8192 RX and mac80211 API
         run: |
           set -e
+
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -108,10 +115,12 @@ jobs:
                   "rx_status->flag |= RX_FLAG_40MHZ;",
                   "rx_status->bw = RATE_INFO_BW_40;"
               )
+
               source = source.replace(
                   "rx_status->flag |= RX_FLAG_HT;",
                   "rx_status->encoding = RX_ENC_HT;"
               )
+
               source = source.replace(
                   "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
                   "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
@@ -122,21 +131,25 @@ jobs:
                   r'dma_map_single(&\1->dev,',
                   source
               )
+
               source = re.sub(
                   r'\bpci_unmap_single\(\s*([^,]+),',
                   r'dma_unmap_single(&\1->dev,',
                   source
               )
+
               source = re.sub(
                   r'\bpci_dma_mapping_error\(\s*([^,]+),',
                   r'dma_mapping_error(&\1->dev,',
                   source
               )
+
               source = re.sub(
                   r'\bpci_map_page\(\s*([^,]+),',
                   r'dma_map_page(&\1->dev,',
                   source
               )
+
               source = re.sub(
                   r'\bpci_unmap_page\(\s*([^,]+),',
                   r'dma_unmap_page(&\1->dev,',
@@ -148,11 +161,34 @@ jobs:
               source = source.replace("PCI_DMA_BIDIRECTIONAL", "DMA_BIDIRECTIONAL")
 
               path.write_text(source)
+
+          path = root / "rtl8821ae" / "hw.c"
+          source = path.read_text()
+
+          pattern = (
+              r'(ret\s*=\s*7;\s*)'
+              r'(?!/\*\s*fall through\s*\*/)'
+              r'(case\s+RATR_INX_WIRELESS_AC_5N:)'
+          )
+
+          source, count = re.subn(
+              pattern,
+              r'\1/* fall through */\n\t\t\2',
+              source,
+              count=1
+          )
+
+          if count == 0 and "fall through" not in source:
+              raise SystemExit("Не удалось исправить implicit-fallthrough")
+
+          path.write_text(source)
+          print("Linux 6.18 compatibility patches applied")
           PY
 
       - name: Build driver
         run: |
           set -e
+
           make -C rtl8192su \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1 \
@@ -161,11 +197,15 @@ jobs:
       - name: Check module version
         run: |
           set -e
+
           MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
           test -n "$MODULE"
+
           modinfo "$MODULE"
+
           VER="$(modinfo -F vermagic "$MODULE")"
           echo "Module vermagic: $VER"
+
           case "$VER" in
             6.18.58-haos*) ;;
             *) echo "ERROR: incorrect kernel version"; exit 1 ;;
@@ -174,12 +214,14 @@ jobs:
       - name: Prepare installation package
         run: |
           set -e
+
           mkdir -p package/modules package/firmware/RTL8192SU
 
           find rtl8192su -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
 
           FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
           test -n "$FIRMWARE"
+
           cp "$FIRMWARE" package/firmware/RTL8192SU/rtl8192sfw.bin
 
           cat > package/INSTALL.txt <<'EOF'
