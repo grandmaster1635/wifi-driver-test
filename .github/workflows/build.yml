@@ -17,11 +17,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3
 
-      - name: Download Home Assistant OS 18.4
+      - name: Download Home Assistant OS
         run: |
           git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
 
-      - name: Download Linux kernel 6.18.58
+      - name: Download Linux kernel
         run: |
           git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
@@ -29,59 +29,11 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/chunkeey/rtl8192su.git rtl8192su
 
-      - name: Build only RTL8192SU USB driver
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/Makefile")
-          lines = p.read_text().splitlines()
-
-          disabled = (
-              "CONFIG_RTLWIFI_PCI",
-              "CONFIG_RTL8192C_COMMON",
-              "CONFIG_RTL8192CE",
-              "CONFIG_RTL8192CU",
-              "CONFIG_RTL8192SE",
-              "CONFIG_RTL8192DE",
-              "CONFIG_RTL8723AE",
-              "CONFIG_RTL8723BE",
-              "CONFIG_RTL8188EE",
-              "CONFIG_RTLBTCOEXIST",
-              "CONFIG_RTL8723_COMMON",
-              "CONFIG_RTL8821AE",
-              "CONFIG_RTL8192EE",
-          )
-
-          output = []
-          for line in lines:
-              if any("$(%s)" % name in line for name in disabled):
-                  continue
-              output.append(line)
-
-          p.write_text("\n".join(output) + "\n")
-
-          result = p.read_text()
-
-          if "CONFIG_RTL8192SU" not in result:
-              raise SystemExit("ERROR: RTL8192SU target was removed")
-
-          if "CONFIG_RTLWIFI_USB" not in result:
-              raise SystemExit("ERROR: USB transport was removed")
-
-          if "CONFIG_RTLWIFI_PCI" in result or "CONFIG_RTL8723BE" in result:
-              raise SystemExit("ERROR: unrelated PCI driver remains enabled")
-
-          print("Only RTL8192SU USB driver remains enabled")
-          PY
-
-      - name: Prepare exact HAOS kernel configuration
+      - name: Prepare kernel configuration
         run: |
           set -e
           cd linux
-
           make x86_64_defconfig
-
           scripts/kconfig/merge_config.sh -m -O . .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
@@ -90,599 +42,60 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
-
           scripts/config --set-str LOCALVERSION ""
           scripts/config --disable LOCALVERSION_AUTO
-
           echo "-haos" > localversion
-
           make olddefconfig
-
-          echo "CONFIG_LOCALVERSION:"
-          grep CONFIG_LOCALVERSION .config || true
-
-          echo "Local version file:"
-          cat localversion
-
-          echo "Kernel release:"
-          make -s kernelrelease
-
           test "$(make -s kernelrelease)" = "6.18.58-haos"
 
       - name: Build kernel symbols
         run: |
           set -e
           cd linux
-
           make -j"$(nproc)" bzImage modules
-
           test -f Module.symvers
-
-      - name: Fix Linux 6.18 compatibility
-        run: |
-          find rtl8192su/rtlwifi -type f \( -name '*.c' -o -name '*.h' \) -exec sed -i \
-            -e 's/sta->ht_cap/sta->deflink.ht_cap/g' \
-            -e 's/sta->supp_rates/sta->deflink.supp_rates/g' \
-            -e 's/sta->bandwidth/sta->deflink.bandwidth/g' \
-            -e 's/sta->vht_cap/sta->deflink.vht_cap/g' \
-            -e 's/__kernel_time_t/long/g' {} +
-
-      - name: Fix timer API
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          base = Path("rtl8192su/rtlwifi/base.c")
-          header = Path("rtl8192su/rtlwifi/base.h")
-
-          s = base.read_text()
-          h = header.read_text()
-
-          old_init = """\t/* <1> timer */
-          \tsetup_timer(&rtlpriv->works.watchdog_timer,
-          \t\t    rtl_watch_dog_timer_callback, (unsigned long)hw);
-          \tsetup_timer(&rtlpriv->works.dualmac_easyconcurrent_retrytimer,
-          \t\t    rtl_easy_concurrent_retrytimer_callback, (unsigned long)hw);
-          \t/* <2> work queue */
-          \trtlpriv->works.hw = hw;"""
-
-          new_init = """\t/* <1> timer */
-          \trtlpriv->works.hw = hw;
-          \ttimer_setup(&rtlpriv->works.watchdog_timer,
-          \t\t    rtl_watch_dog_timer_callback, 0);
-          \ttimer_setup(&rtlpriv->works.dualmac_easyconcurrent_retrytimer,
-          \t\t    rtl_easy_concurrent_retrytimer_callback, 0);
-          \t/* <2> work queue */"""
-
-          if old_init not in s:
-              raise SystemExit("ERROR: timer initialization block not found")
-
-          s = s.replace(old_init, new_init, 1)
-
-          old_delete = "del_timer_sync(&rtlpriv->works.watchdog_timer);"
-
-          if old_delete not in s:
-              raise SystemExit("ERROR: del_timer_sync call not found")
-
-          s = s.replace(
-              old_delete,
-              "timer_delete_sync(&rtlpriv->works.watchdog_timer);",
-              1
-          )
-
-          old_watchdog = """void rtl_watch_dog_timer_callback(unsigned long data)
-          {
-          \tstruct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-          \tstruct rtl_priv *rtlpriv = rtl_priv(hw);"""
-
-          new_watchdog = """void rtl_watch_dog_timer_callback(struct timer_list *timer)
-          {
-          \tstruct rtl_priv *rtlpriv =
-          \t\ttimer_container_of(rtlpriv, timer, works.watchdog_timer);"""
-
-          if old_watchdog not in s:
-              raise SystemExit("ERROR: watchdog callback not found")
-
-          s = s.replace(old_watchdog, new_watchdog, 1)
-
-          old_retry = """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
-          {
-          \tstruct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-          \tstruct rtl_priv *rtlpriv = rtl_priv(hw);"""
-
-          new_retry = """void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer)
-          {
-          \tstruct rtl_priv *rtlpriv =
-          \t\ttimer_container_of(rtlpriv, timer, works.dualmac_easyconcurrent_retrytimer);
-          \tstruct ieee80211_hw *hw = rtlpriv->works.hw;"""
-
-          if old_retry not in s:
-              raise SystemExit("ERROR: retry timer callback not found")
-
-          s = s.replace(old_retry, new_retry, 1)
-
-          if "#include <linux/timer.h>" not in s:
-              s = "#include <linux/timer.h>\n" + s
-
-          if "struct timer_list;" not in h:
-              h = h.replace(
-                  "#define __RTL_BASE_H__",
-                  "#define __RTL_BASE_H__\n\nstruct timer_list;",
-                  1
-              )
-
-          old_decl1 = "void rtl_watch_dog_timer_callback(unsigned long data);"
-          old_decl2 = "void rtl_easy_concurrent_retrytimer_callback(unsigned long data);"
-
-          if old_decl1 not in h or old_decl2 not in h:
-              raise SystemExit("ERROR: old timer declarations not found")
-
-          h = h.replace(
-              old_decl1,
-              "void rtl_watch_dog_timer_callback(struct timer_list *timer);",
-              1
-          )
-
-          h = h.replace(
-              old_decl2,
-              "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);",
-              1
-          )
-
-          if any(x in s for x in ("setup_timer(", "del_timer_sync(", "from_timer(")):
-              raise SystemExit("ERROR: old timer API remains")
-
-          if s.count("timer_setup(") != 2:
-              raise SystemExit("ERROR: expected two timer_setup calls")
-
-          if s.count("timer_container_of(") != 2:
-              raise SystemExit("ERROR: expected two timer_container_of calls")
-
-          base.write_text(s)
-          header.write_text(h)
-
-          print("Timer API conversion verified")
-          PY
-
-      - name: Fix mac80211 compatibility
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/rtl8192su/trx.c")
-          s = p.read_text()
-
-          replacements = {
-              "rx_status->flag |= RX_FLAG_40MHZ;":
-                  "rx_status->bw = RATE_INFO_BW_40;",
-              "rx_status->flag |= RX_FLAG_HT;":
-                  "rx_status->encoding = RX_ENC_HT;",
-              "ieee80211_beacon_get_template(hw, mac->vif, &offs)":
-                  "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)",
-          }
-
-          for old, new in replacements.items():
-              if old not in s:
-                  raise SystemExit("ERROR: expected mac80211 code not found: " + old)
-              s = s.replace(old, new)
-
-          p.write_text(s)
-
-          print("mac80211 compatibility changes verified")
-          PY
-
-      - name: Fix core mac80211 API
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/core.c")
-          s = p.read_text()
-
-          replacements = [
-              (
-                  "static void rtl_op_stop(struct ieee80211_hw *hw)",
-                  "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)"
-              ),
-              (
-                  "static int rtl_op_config(struct ieee80211_hw *hw, u32 changed)",
-                  "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)"
-              ),
-              (
-                  "static int rtl_op_conf_tx(struct ieee80211_hw *hw,\n"
-                  "\t\t\t  struct ieee80211_vif *vif, u16 queue,\n"
-                  "\t\t\t  const struct ieee80211_tx_queue_params *param)",
-                  "static int rtl_op_conf_tx(struct ieee80211_hw *hw,\n"
-                  "\t\t\t  struct ieee80211_vif *vif,\n"
-                  "\t\t\t  unsigned int link_id, u16 queue,\n"
-                  "\t\t\t  const struct ieee80211_tx_queue_params *param)"
-              ),
-              (
-                  "struct ieee80211_bss_conf *bss_conf, u32 changed)",
-                  "struct ieee80211_bss_conf *bss_conf, u64 changed)"
-              ),
-              (
-                  "ieee80211_beacon_get(hw, vif)",
-                  "ieee80211_beacon_get(hw, vif, 0)"
-              ),
-              ("bss_conf->assoc", "vif->cfg.assoc"),
-              ("bss_conf->aid", "vif->cfg.aid"),
-              (
-                  "rtl_watch_dog_timer_callback((unsigned long)hw);",
-                  "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
-              ),
-              (
-                  "rtl_op_stop(hw);",
-                  "rtl_op_stop(hw, true);"
-              ),
-          ]
-
-          for old, new in replacements:
-              if old not in s:
-                  raise SystemExit("ERROR: expected core.c code not found: " + old)
-              s = s.replace(old, new, 1)
-
-          s = s.replace(
-              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{",
-              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{\n\t(void)suspend;",
-              1
-          )
-
-          s = s.replace(
-              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{",
-              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{\n\t(void)radio_idx;",
-              1
-          )
-
-          s = s.replace(
-              "\t\t\t  const struct ieee80211_tx_queue_params *param)\n{",
-              "\t\t\t  const struct ieee80211_tx_queue_params *param)\n{\n\t(void)link_id;",
-              1
-          )
-
-          p.write_text(s)
-
-          print("core.c compatibility changes applied")
-          PY
-
-      - name: Fix time and fallthrough
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/core.c")
-          s = p.read_text()
-
-          if s.count("struct timeval ts;") != 2:
-              raise SystemExit("ERROR: expected two timeval declarations")
-
-          if s.count("do_gettimeofday(&ts);") != 2:
-              raise SystemExit("ERROR: expected two do_gettimeofday calls")
-
-          s = s.replace("struct timeval ts;", "time64_t ts;")
-          s = s.replace("do_gettimeofday(&ts);", "ts = ktime_get_real_seconds();")
-          s = s.replace("ts.tv_sec", "ts")
-
-          if "#include <linux/timekeeping.h>" not in s:
-              s = "#include <linux/timekeeping.h>\n" + s
-
-          if s.count("fallthrough;") < 2:
-              if s.count("/*fall through*/") != 2:
-                  raise SystemExit("ERROR: fallthrough comments not found")
-              s = s.replace("/*fall through*/", "fallthrough;")
-
-          p.write_text(s)
-
-          print("Time API and fallthrough fixes applied")
-          PY
-
-      - name: Fix ps.c API
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("rtl8192su/rtlwifi/ps.c")
-          s = p.read_text()
-
-          old = "rtl_watch_dog_timer_callback((unsigned long)hw);"
-          new = "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
-
-          if old in s:
-              s = s.replace(old, new, 1)
-              print("Watchdog call fixed")
-          else:
-              print("Watchdog call already fixed or absent")
-
-          pattern = (
-              r"ieee80211_check_tim\s*\(\s*"
-              r"tim_ie\s*,\s*tim_len\s*,\s*"
-              r"rtlpriv->mac80211\.assoc_id\s*\)"
-          )
-
-          s, count = re.subn(
-              pattern,
-              "ieee80211_check_tim(tim_ie, tim_len, "
-              "rtlpriv->mac80211.assoc_id, false)",
-              s,
-              count=1
-          )
-
-          if count == 0:
-              already_fixed = re.search(
-                  r"ieee80211_check_tim\s*\(\s*"
-                  r"tim_ie\s*,\s*tim_len\s*,\s*"
-                  r"rtlpriv->mac80211\.assoc_id\s*,\s*false\s*\)",
-                  s
-              )
-
-              if not already_fixed:
-                  raise SystemExit("ERROR: ieee80211_check_tim call not found")
-
-              print("ieee80211_check_tim already fixed")
-          else:
-              print("ieee80211_check_tim API fixed")
-
-          p.write_text(s)
-
-          print("ps.c API fixes verified")
-          PY
-
-      - name: Fix rate control API
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("rtl8192su/rtlwifi/rc.c")
-          s = p.read_text()
-
-          pattern = (
-              r'\tif\s*\(rate_control_send_low\(sta,\s*priv_sta,\s*txrc\)\)'
-              r'\s*\n\t\treturn;'
-          )
-
-          replacement = (
-              '\tif (not_data) {\n'
-              '\t\trates[0].idx = 0;\n'
-              '\t\trates[0].count = 1;\n'
-              '\t\treturn;\n'
-              '\t}'
-          )
-
-          s, count = re.subn(pattern, replacement, s, count=1)
-
-          if count != 1:
-              raise SystemExit("ERROR: old rate_control_send_low call not found")
-
-          old = (
-              "static void *rtl_rate_alloc(struct ieee80211_hw *hw, "
-              "struct dentry *debugfsdir)"
-          )
-
-          new = "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
-
-          if old not in s:
-              raise SystemExit("ERROR: rtl_rate_alloc declaration not found")
-
-          s = s.replace(old, new, 1)
-
-          p.write_text(s)
-
-          print("Rate control API fixes applied")
-          PY
-
-      - name: Fix regd.c warning
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/regd.c")
-          s = p.read_text()
-
-          old = "if (wiphy == NULL || &rtlpriv->regd == NULL)"
-          new = "if (wiphy == NULL)"
-
-          if old in s:
-              s = s.replace(old, new, 1)
-          elif new not in s:
-              raise SystemExit("ERROR: regd.c condition not found")
-
-          p.write_text(s)
-
-          print("regd.c warning fixed")
-          PY
-
-      - name: Fix PCI DMA API
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("rtl8192su/rtlwifi/pci.c")
-          s = p.read_text()
-
-          if "#include <linux/dma-mapping.h>" not in s:
-              s = s.replace(
-                  "#include <linux/module.h>",
-                  "#include <linux/module.h>\n#include <linux/dma-mapping.h>",
-                  1
-              )
-
-          compatibility = [
-              "/* Linux 6.18 PCI DMA compatibility */",
-              "#define pci_zalloc_consistent(pdev, size, dma) dma_alloc_coherent(&(pdev)->dev, (size), (dma), GFP_KERNEL)",
-              "#define pci_free_consistent(pdev, size, cpu, dma) dma_free_coherent(&(pdev)->dev, (size), (cpu), (dma))",
-              "#define PCI_DMA_TODEVICE DMA_TO_DEVICE",
-              "#define PCI_DMA_FROMDEVICE DMA_FROM_DEVICE",
-              "#define pci_set_dma_mask(pdev, mask) dma_set_mask(&(pdev)->dev, (mask))",
-              "#define pci_set_consistent_dma_mask(pdev, mask) dma_set_coherent_mask(&(pdev)->dev, (mask))",
-          ]
-
-          marker = "/* Linux 6.18 PCI DMA compatibility */"
-
-          if marker not in s:
-              s = s.replace(
-                  "#include <linux/dma-mapping.h>",
-                  "#include <linux/dma-mapping.h>\n" + "\n".join(compatibility),
-                  1
-              )
-
-          p.write_text(s)
-
-          print("PCI DMA compatibility fixes applied")
-          PY
-
-      - name: Fix PCI DMA, beacon and tasklet APIs
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          p = Path("rtl8192su/rtlwifi/pci.c")
-          s = p.read_text()
-
-          if "#include <linux/interrupt.h>" not in s:
-              s = s.replace(
-                  '#include "debug.h"',
-                  '#include "debug.h"\n#include <linux/interrupt.h>',
-                  1
-              )
-
-          if "#include <linux/dma-mapping.h>" not in s:
-              s = s.replace(
-                  "#include <linux/module.h>",
-                  "#include <linux/module.h>\n#include <linux/dma-mapping.h>",
-                  1
-              )
-
-          marker = "/* Linux 6.18 PCI DMA compatibility */"
-
-          if marker not in s:
-              raise SystemExit("ERROR: PCI DMA compatibility marker not found")
-
-          dma_aliases = [
-              "#define pci_map_single(pdev, addr, size, dir) dma_map_single(&(pdev)->dev, (addr), (size), (dir))",
-              "#define pci_unmap_single(pdev, dma, size, dir) dma_unmap_single(&(pdev)->dev, (dma), (size), (dir))",
-              "#define pci_dma_mapping_error(pdev, dma) dma_mapping_error(&(pdev)->dev, (dma))",
-          ]
-
-          for line in dma_aliases:
-              if line not in s:
-                  s = s.replace(marker, marker + "\n" + line, 1)
-
-          s, beacon_count = re.subn(
-              r"ieee80211_beacon_get\(hw,\s*mac->vif\)",
-              "ieee80211_beacon_get(hw, mac->vif, 0)",
-              s,
-              count=1
-          )
-
-          if beacon_count == 0 and "ieee80211_beacon_get(hw, mac->vif, 0)" not in s:
-              raise SystemExit("ERROR: beacon_get call not found")
-
-          old_irq = re.compile(
-              r"static void _rtl_pci_irq_tasklet\(struct ieee80211_hw \*hw\)\s*"
-              r"\{\s*_rtl_pci_tx_chk_waitq\(hw\);\s*\}"
-          )
-
-          new_irq = """static void _rtl_pci_irq_tasklet(struct tasklet_struct *tasklet)
-          {
-          \tstruct rtl_priv *rtlpriv =
-          \t\tfrom_tasklet(rtlpriv, tasklet, works.irq_tasklet);
-
-          \t_rtl_pci_tx_chk_waitq(rtlpriv->works.hw);
-          }"""
-
-          s, irq_count = old_irq.subn(new_irq, s, count=1)
-
-          if irq_count == 0 and "static void _rtl_pci_irq_tasklet(struct tasklet_struct *tasklet)" not in s:
-              raise SystemExit("ERROR: IRQ tasklet callback not found")
-
-          old_bcn = re.compile(
-              r"(static void _rtl_pci_prepare_bcn_tasklet)\(struct ieee80211_hw \*hw\)"
-              r"\s*\{\s*struct rtl_priv \*rtlpriv = rtl_priv\(hw\);"
-          )
-
-          new_bcn = (
-              "static void _rtl_pci_prepare_bcn_tasklet(struct tasklet_struct *tasklet)\n"
-              "{\n"
-              "\tstruct rtl_priv *rtlpriv =\n"
-              "\t\tfrom_tasklet(rtlpriv, tasklet, works.irq_prepare_bcn_tasklet);\n"
-              "\tstruct ieee80211_hw *hw = rtlpriv->works.hw;"
-          )
-
-          s, bcn_count = old_bcn.subn(new_bcn, s, count=1)
-
-          if bcn_count == 0 and "static void _rtl_pci_prepare_bcn_tasklet(struct tasklet_struct *tasklet)" not in s:
-              raise SystemExit("ERROR: beacon tasklet callback not found")
-
-          old_init = re.compile(
-              r"tasklet_init\(&rtlpriv->works\.irq_tasklet,\s*"
-              r"\(void \(\*\)\(unsigned long\)\)_rtl_pci_irq_tasklet,\s*"
-              r"\(unsigned long\)hw\);\s*"
-              r"tasklet_init\(&rtlpriv->works\.irq_prepare_bcn_tasklet,\s*"
-              r"\(void \(\*\)\(unsigned long\)\)_rtl_pci_prepare_bcn_tasklet,\s*"
-              r"\(unsigned long\)hw\);",
-              re.S
-          )
-
-          new_init = """tasklet_setup(&rtlpriv->works.irq_tasklet,
-          \t\t     _rtl_pci_irq_tasklet);
-          tasklet_setup(&rtlpriv->works.irq_prepare_bcn_tasklet,
-          \t\t     _rtl_pci_prepare_bcn_tasklet);"""
-
-          s, init_count = old_init.subn(new_init, s, count=1)
-
-          if init_count == 0 and "tasklet_setup(&rtlpriv->works.irq_tasklet" not in s:
-              raise SystemExit("ERROR: old tasklet_init calls not found")
-
-          if "tasklet_init(&rtlpriv->works.irq_tasklet" in s:
-              raise SystemExit("ERROR: legacy IRQ tasklet_init remains")
-
-          if "tasklet_init(&rtlpriv->works.irq_prepare_bcn_tasklet" in s:
-              raise SystemExit("ERROR: legacy beacon tasklet_init remains")
-
-          p.write_text(s)
-
-          print("PCI DMA, beacon and tasklet API fixes verified")
-          PY
 
       - name: Build driver
         run: |
           set -e
-
           make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1
-
-          echo "Checking module files:"
-          find rtl8192su -name '*.ko' -type f
-
-          test -n "$(find rtl8192su -name 'rtl8192su.ko' -type f)"
 
       - name: Check module version
         run: |
           set -e
+          MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
+          test -n "$MODULE"
+          test "$(modinfo -F vermagic "$MODULE" | cut -d' ' -f1)" = "6.18.58-haos"
 
-          MODULE="$(find rtl8192su -name 'rtl8192su.ko' -type f | head -n 1)"
+      - name: Prepare installation package
+        run: |
+          set -e
+          mkdir -p package/modules package/firmware/RTL8192SU
 
-          echo "Module: $MODULE"
-          modinfo "$MODULE"
+          find rtl8192su -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
 
-          VER="$(modinfo -F vermagic "$MODULE")"
-          echo "Module vermagic: $VER"
+          cp rtl8192su/firmware/RTL8192SU/rtl8192sfw.bin package/firmware/RTL8192SU/ 2>/dev/null || \
+          cp rtl8192su/rtlwifi/rtl8192su/firmware/RTL8192SU/rtl8192sfw.bin package/firmware/RTL8192SU/ 2>/dev/null || \
+          find rtl8192su -name rtl8192sfw.bin -exec cp {} package/firmware/RTL8192SU/ \;
 
-          case "$VER" in
-            6.18.58-haos*) ;;
-            *)
-              echo "ERROR: incorrect kernel version in module"
-              exit 1
-              ;;
-          esac
+          test -s package/firmware/RTL8192SU/rtl8192sfw.bin
 
-      - name: Upload build files
-        if: success()
+          cat > package/INSTALL.txt <<'EOF'
+          Home Assistant OS 18.4
+          Kernel: 6.18.58-haos
+          USB Wi-Fi: Realtek RTL8191SU
+          USB ID: 13D3:3323
+
+          Modules are in modules/
+          Firmware is in firmware/RTL8192SU/
+          Do not load modules from another kernel version.
+          EOF
+
+          tar -czf rtl8191su-haos-package.tar.gz package
+
+      - name: Upload installation package
         uses: actions/upload-artifact@v4
         with:
-          name: rtl8191su-build
-          path: |
-            rtl8192su/**/*.ko
-            rtl8192su/**/*.o
+          name: rtl8191su-haos-package
+          path: rtl8191su-haos-package.tar.gz
+          if-no-files-found: error
