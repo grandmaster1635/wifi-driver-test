@@ -55,6 +55,16 @@ jobs:
           make -j"$(nproc)" bzImage modules
           test -f Module.symvers
 
+      - name: Fix Linux 6.18 compatibility
+        run: |
+          set -e
+          find rtl8192su -type f \( -name '*.c' -o -name '*.h' \) -exec sed -i \
+            -e 's/__kernel_time_t/long/g' \
+            -e 's/sta->ht_cap/sta->deflink.ht_cap/g' \
+            -e 's/sta->supp_rates/sta->deflink.supp_rates/g' \
+            -e 's/sta->bandwidth/sta->deflink.bandwidth/g' \
+            -e 's/sta->vht_cap/sta->deflink.vht_cap/g' {} +
+
       - name: Build driver
         run: |
           set -e
@@ -65,7 +75,13 @@ jobs:
           set -e
           MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
           test -n "$MODULE"
-          test "$(modinfo -F vermagic "$MODULE" | cut -d' ' -f1)" = "6.18.58-haos"
+          modinfo "$MODULE"
+          VER="$(modinfo -F vermagic "$MODULE")"
+          echo "Module vermagic: $VER"
+          case "$VER" in
+            6.18.58-haos*) ;;
+            *) echo "ERROR: incorrect kernel version"; exit 1 ;;
+          esac
 
       - name: Prepare installation package
         run: |
@@ -74,21 +90,18 @@ jobs:
 
           find rtl8192su -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
 
-          cp rtl8192su/firmware/RTL8192SU/rtl8192sfw.bin package/firmware/RTL8192SU/ 2>/dev/null || \
-          cp rtl8192su/rtlwifi/rtl8192su/firmware/RTL8192SU/rtl8192sfw.bin package/firmware/RTL8192SU/ 2>/dev/null || \
-          find rtl8192su -name rtl8192sfw.bin -exec cp {} package/firmware/RTL8192SU/ \;
-
-          test -s package/firmware/RTL8192SU/rtl8192sfw.bin
+          FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
+          test -n "$FIRMWARE"
+          cp "$FIRMWARE" package/firmware/RTL8192SU/rtl8192sfw.bin
 
           cat > package/INSTALL.txt <<'EOF'
           Home Assistant OS 18.4
           Kernel: 6.18.58-haos
-          USB Wi-Fi: Realtek RTL8191SU
+          Driver: RTL8191SU
           USB ID: 13D3:3323
 
-          Modules are in modules/
+          Kernel modules are in modules/
           Firmware is in firmware/RTL8192SU/
-          Do not load modules from another kernel version.
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
