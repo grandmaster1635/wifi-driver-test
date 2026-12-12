@@ -1,4 +1,3 @@
-
 name: RTL8191SU driver build test
 
 'on':
@@ -17,9 +16,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3
 
-      - name: Download Linux kernel
+      - name: Download Home Assistant OS 18.4
         run: |
-          git clone --depth 1 --branch linux-6.18.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
+
+      - name: Download Linux kernel 6.18.58
+        run: |
+          git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
       - name: Download RTL8191SU driver
         run: |
@@ -31,12 +34,37 @@ jobs:
             -E 's/(CONFIG_RTL8192SE[[:space:]]*[:?+]?=)[[:space:]]*m/\1n/g' {} +
           sed -i '/rtl8192se/d' rtl8192su/rtlwifi/Makefile
 
-      - name: Prepare kernel
+      - name: Prepare exact HAOS kernel configuration
         run: |
+          set -e
           cd linux
+
           make x86_64_defconfig
+
+          scripts/kconfig/merge_config.sh -m -O . .config \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
+            "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
+
           make olddefconfig
-          make -j2 modules_prepare
+
+          echo "Kernel release:"
+          make -s kernelrelease
+
+          test "$(make -s kernelrelease)" = "6.18.58-haos"
+
+      - name: Build kernel symbols
+        run: |
+          set -e
+          cd linux
+
+          make -j"$(nproc)" bzImage modules
+
+          test -f Module.symvers
 
       - name: Fix Linux 6.18 compatibility
         run: |
@@ -454,6 +482,7 @@ jobs:
               "#define pci_unmap_single(pdev, dma, size, dir) dma_unmap_single(&(pdev)->dev, (dma), (size), (dir))",
               "#define pci_dma_mapping_error(pdev, dma) dma_mapping_error(&(pdev)->dev, (dma))",
           ]
+
           for line in dma_aliases:
               if line not in s:
                   s = s.replace(marker, marker + "\n" + line, 1)
@@ -464,6 +493,7 @@ jobs:
               s,
               count=1
           )
+
           if beacon_count == 0 and "ieee80211_beacon_get(hw, mac->vif, 0)" not in s:
               raise SystemExit("ERROR: beacon_get call not found")
 
@@ -471,6 +501,7 @@ jobs:
               r"static void _rtl_pci_irq_tasklet\(struct ieee80211_hw \*hw\)\s*"
               r"\{\s*_rtl_pci_tx_chk_waitq\(hw\);\s*\}"
           )
+
           new_irq = """static void _rtl_pci_irq_tasklet(struct tasklet_struct *tasklet)
           {
           \tstruct rtl_priv *rtlpriv =
@@ -478,7 +509,9 @@ jobs:
 
           \t_rtl_pci_tx_chk_waitq(rtlpriv->works.hw);
           }"""
+
           s, irq_count = old_irq.subn(new_irq, s, count=1)
+
           if irq_count == 0 and "static void _rtl_pci_irq_tasklet(struct tasklet_struct *tasklet)" not in s:
               raise SystemExit("ERROR: IRQ tasklet callback not found")
 
@@ -486,6 +519,7 @@ jobs:
               r"(static void _rtl_pci_prepare_bcn_tasklet)\(struct ieee80211_hw \*hw\)"
               r"\s*\{\s*struct rtl_priv \*rtlpriv = rtl_priv\(hw\);"
           )
+
           new_bcn = (
               "static void _rtl_pci_prepare_bcn_tasklet(struct tasklet_struct *tasklet)\n"
               "{\n"
@@ -493,7 +527,9 @@ jobs:
               "\t\tfrom_tasklet(rtlpriv, tasklet, works.irq_prepare_bcn_tasklet);\n"
               "\tstruct ieee80211_hw *hw = rtlpriv->works.hw;"
           )
+
           s, bcn_count = old_bcn.subn(new_bcn, s, count=1)
+
           if bcn_count == 0 and "static void _rtl_pci_prepare_bcn_tasklet(struct tasklet_struct *tasklet)" not in s:
               raise SystemExit("ERROR: beacon tasklet callback not found")
 
@@ -506,16 +542,20 @@ jobs:
               r"\(unsigned long\)hw\);",
               re.S
           )
+
           new_init = """tasklet_setup(&rtlpriv->works.irq_tasklet,
           \t\t     _rtl_pci_irq_tasklet);
           tasklet_setup(&rtlpriv->works.irq_prepare_bcn_tasklet,
           \t\t     _rtl_pci_prepare_bcn_tasklet);"""
+
           s, init_count = old_init.subn(new_init, s, count=1)
+
           if init_count == 0 and "tasklet_setup(&rtlpriv->works.irq_tasklet" not in s:
               raise SystemExit("ERROR: old tasklet_init calls not found")
 
           if "tasklet_init(&rtlpriv->works.irq_tasklet" in s:
               raise SystemExit("ERROR: legacy IRQ tasklet_init remains")
+
           if "tasklet_init(&rtlpriv->works.irq_prepare_bcn_tasklet" in s:
               raise SystemExit("ERROR: legacy beacon tasklet_init remains")
 
@@ -525,7 +565,33 @@ jobs:
 
       - name: Build driver
         run: |
-          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" KBUILD_MODPOST_WARN=1 V=1
+          set -e
+          make -C rtl8192su KSRC="$GITHUB_WORKSPACE/linux" V=1
+
+          echo "Checking module files:"
+          find rtl8192su -name '*.ko' -type f
+
+          test -n "$(find rtl8192su -name 'rtl8192su.ko' -type f)"
+
+      - name: Check module version
+        run: |
+          set -e
+
+          MODULE="$(find rtl8192su -name 'rtl8192su.ko' -type f | head -n 1)"
+
+          echo "Module: $MODULE"
+          modinfo "$MODULE"
+
+          VER="$(modinfo -F vermagic "$MODULE")"
+          echo "Module vermagic: $VER"
+
+          case "$VER" in
+            6.18.58-haos*) ;;
+            *)
+              echo "ERROR: incorrect kernel version in module"
+              exit 1
+              ;;
+          esac
 
       - name: Upload build files
         if: success()
