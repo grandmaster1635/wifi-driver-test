@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v2
+          key: haos-kernel-6.18.58-haos-x86_64-v3
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -60,6 +60,45 @@ jobs:
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
 
+      - name: Patch cfg80211 allocation for RTL8191SU
+        run: |
+          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("linux/net/wireless/core.c")
+          source = path.read_text()
+
+          include = "#include <linux/vmalloc.h>\n"
+          if include.strip() not in source:
+              marker = "#include <linux/slab.h>\n"
+              if source.count(marker) != 1:
+                  raise SystemExit("Cannot locate linux/slab.h include")
+              source = source.replace(marker, marker + include, 1)
+
+          old_alloc = "rdev = kzalloc(alloc_size, GFP_KERNEL);"
+          new_alloc = "rdev = kvzalloc(alloc_size, GFP_KERNEL);"
+
+          if source.count(old_alloc) == 1:
+              source = source.replace(old_alloc, new_alloc, 1)
+          elif source.count(new_alloc) != 1:
+              raise SystemExit("Expected exactly one cfg80211 rdev allocation")
+
+          old_free = "kfree(rdev);"
+          new_free = "kvfree(rdev);"
+
+          if source.count(old_free) == 3:
+              source = source.replace(old_free, new_free)
+          elif source.count(new_free) != 3:
+              raise SystemExit("Expected exactly three cfg80211 rdev frees")
+
+          path.write_text(source)
+          print("cfg80211 allocation patched: kvzalloc/kvfree")
+          PY
+
+          echo "Checking cfg80211 allocator..."
+          grep -n -E 'kvzalloc\(alloc_size|kvfree\(rdev\)' linux/net/wireless/core.c
+
       - name: Build kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
@@ -73,7 +112,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v2
+          key: haos-kernel-6.18.58-haos-x86_64-v3
 
       - name: Verify kernel
         run: |
@@ -515,6 +554,7 @@ jobs:
           test -f rtl8192su/rtlwifi/rtl_usb.ko
           test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
           test -f rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko
+          test -f linux/net/wireless/cfg80211.ko
 
           MODULE="rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko"
           modinfo "$MODULE"
@@ -530,11 +570,25 @@ jobs:
               ;;
           esac
 
+          CFGVER="$(modinfo -F vermagic linux/net/wireless/cfg80211.ko)"
+          echo "cfg80211 vermagic: $CFGVER"
+          case "$CFGVER" in
+            6.18.58-haos*) ;;
+            *)
+              echo "Incorrect cfg80211 kernel version"
+              exit 1
+              ;;
+          esac
+
       - name: Prepare installation package
         run: |
           set -e
 
           mkdir -p package/modules package/firmware/RTL8192SU
+          mkdir -p package/modules/kernel/net/wireless
+
+          cp linux/net/wireless/cfg80211.ko \
+            package/modules/kernel/net/wireless/cfg80211.ko
 
           find rtl8192su/rtlwifi -name '*.ko' -type f \
             -exec cp --parents {} package/modules/ \;
@@ -550,11 +604,15 @@ jobs:
           Driver: RTL8191SU
           USB ID: 13D3:3323
           Firmware: rtl8192sfw.bin
+          Patched cfg80211: modules/kernel/net/wireless/cfg80211.ko
+          Allocation: kvzalloc/kvfree
+          IMPORTANT: Do not load cfg80211.ko over the active system module.
+          The patched module requires a controlled replacement/reboot procedure.
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
 
-      - name: Upload installation package as artifact
+      - name: Upload package as artifact
         uses: actions/upload-artifact@v6
         with:
           name: rtl8191su-haos-package
