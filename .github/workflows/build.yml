@@ -179,7 +179,6 @@ jobs:
 
           ROOT = Path("rtl8192su/rtlwifi")
 
-          # Ensure timer API is included in every relevant header/source.
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
@@ -200,7 +199,6 @@ jobs:
 
               p.write_text(source.replace(old, new, count))
 
-          # Modern kernel type and station layout.
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
                   continue
@@ -230,7 +228,6 @@ jobs:
 
               p.write_text(source)
 
-          # Convert old timers to timer_setup().
           patch(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
@@ -283,7 +280,6 @@ jobs:
               "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
           )
 
-          # Update watchdog invocations.
           patch(
               "ps.c",
               "rtl_watch_dog_timer_callback((unsigned long)hw);",
@@ -296,7 +292,6 @@ jobs:
               "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
           )
 
-          # Linux 6.18 mac80211 callback signatures.
           patch(
               "core.c",
               "static void rtl_op_stop(struct ieee80211_hw *hw)",
@@ -372,7 +367,6 @@ jobs:
               "\tif (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"
           )
 
-          # Fail early if timer header is not present.
           for name in ("base.c", "base.h", "wifi.h"):
               source = (ROOT / name).read_text()
               if "#include <linux/timer.h>" not in source:
@@ -408,7 +402,7 @@ jobs:
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1 \
-            KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
+            KCFLAGS="-include $GITHUB_WORKSPACE/linux/include/linux/timer.h -Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
 
       - name: Verify kernel modules
         run: |
