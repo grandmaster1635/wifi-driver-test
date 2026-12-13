@@ -55,8 +55,6 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
 
-          # Сначала задаём LOCALVERSION, затем olddefconfig
-          # обновляет include/config/auto.conf.
           scripts/config --file .config \
             --set-str LOCALVERSION "-haos" \
             --disable LOCALVERSION_AUTO \
@@ -66,10 +64,14 @@ jobs:
 
           make olddefconfig
 
+          echo "Checking generated kernel configuration..."
+          grep '^CONFIG_LOCALVERSION="-haos"' .config
+          grep '^CONFIG_LOCALVERSION="-haos"' include/config/auto.conf
+
+          rm -f include/config/kernel.release
+
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
-
-          grep -E '^CONFIG_LOCALVERSION=|^# CONFIG_LOCALVERSION_AUTO is not set' .config
 
           if [ "$VERSION" != "6.18.58-haos" ]; then
             echo "ERROR: Expected 6.18.58-haos, got $VERSION"
