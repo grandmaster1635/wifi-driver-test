@@ -128,6 +128,7 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
 
           EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
+          EXTRA_CFLAGS += -DCONFIG_RTL8191SU_ONLY
 
           all:
           	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
@@ -138,7 +139,7 @@ jobs:
           .PHONY: all clean
           EOF
 
-      - name: Fix Linux 6.18 compatibility and add diagnostics
+      - name: Fix Linux 6.18 compatibility and reduce memory
         run: |
           set -e
           python3 - <<'PY'
@@ -379,7 +380,58 @@ jobs:
 
           usb_file.write_text(source)
 
-          print("Compatibility patches and allocation diagnostics applied.")
+          # These tables are used only by RTL8821AE.
+          # RTL8191SU does not reference either field.
+          wifi_file = ROOT / "wifi.h"
+          wifi_source = wifi_file.read_text()
+
+          pattern = (
+              r"\ts8 txpwr_limit_2_4g\[MAX_REGULATION_NUM\]"
+              r"\s*\[MAX_2_4G_BANDWIDTH_NUM\]"
+              r"\s*\[MAX_RATE_SECTION_NUM\]"
+              r"\s*\[CHANNEL_MAX_NUMBER_2G\]"
+              r"\s*\[MAX_RF_PATH_NUM\];\s*"
+              r"s8 txpwr_limit_5g\[MAX_REGULATION_NUM\]"
+              r"\s*\[MAX_5G_BANDWIDTH_NUM\]"
+              r"\s*\[MAX_RATE_SECTION_NUM\]"
+              r"\s*\[CHANNEL_MAX_NUMBER_5G\]"
+              r"\s*\[MAX_RF_PATH_NUM\];"
+          )
+
+          def guard_power_tables(match):
+              return (
+                  "#ifndef CONFIG_RTL8191SU_ONLY\n"
+                  + match.group(0)
+                  + "\n#endif"
+              )
+
+          wifi_source, count = re.subn(
+              pattern,
+              guard_power_tables,
+              wifi_source,
+              count=1,
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "Could not isolate both RTL8821AE power-limit arrays"
+              )
+
+          wifi_file.write_text(wifi_source)
+
+          for field in ("txpwr_limit_2_4g", "txpwr_limit_5g"):
+              users = [
+                  str(p)
+                  for p in ROOT.rglob("*.c")
+                  if "rtl8821ae" not in p.parts
+                  and field in p.read_text(errors="replace")
+              ]
+              if users:
+                  raise SystemExit(
+                      f"Unexpected {field} use outside RTL8821AE: {users}"
+                  )
+
+          print("Compatibility patches and RTL8191SU memory reduction applied.")
           PY
 
       - name: Check patched source
@@ -434,6 +486,10 @@ jobs:
 
           echo "Checking allocation diagnostic..."
           grep -n "requesting private memory" rtl8192su/rtlwifi/usb.c
+
+          echo "Checking memory reduction..."
+          grep -n -A12 -B2 'txpwr_limit_2_4g' rtl8192su/rtlwifi/wifi.h
+          grep -n 'CONFIG_RTL8191SU_ONLY' rtl8192su/rtlwifi/wifi.h
 
           echo "Source checks passed."
 
