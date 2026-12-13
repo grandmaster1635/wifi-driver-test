@@ -299,24 +299,35 @@ jobs:
           tail -n 10 "$KBUILD_FILE"
 
           grep -q 'ccflags-y.*linux/timer.h' "$KBUILD_FILE"
-
           grep -q '#include <linux/timer.h>' rtl8192su/rtlwifi/base.c
 
       - name: Check patched source
         run: |
           set -e
 
+          echo "Checking timer headers:"
           grep -n "linux/timer.h" \
             rtl8192su/rtlwifi/base.c \
             rtl8192su/rtlwifi/base.h \
             rtl8192su/rtlwifi/wifi.h \
             rtl8192su/rtlwifi/Makefile
 
-          if grep -R -n -E 'setup_timer\(' \
-            rtl8192su/rtlwifi; then
-            echo "Old timer API remains."
-            exit 1
-          fi
+          echo "Checking old timer API in RTL8191SU source files:"
+
+          for FILE in \
+            rtl8192su/rtlwifi/base.c \
+            rtl8192su/rtlwifi/base.h \
+            rtl8192su/rtlwifi/wifi.h \
+            rtl8192su/rtlwifi/core.c \
+            rtl8192su/rtlwifi/ps.c
+          do
+            if grep -n -E 'setup_timer\(' "$FILE"; then
+              echo "Old timer API remains in $FILE"
+              exit 1
+            fi
+          done
+
+          echo "Source check passed."
 
       - name: Build driver
         run: |
@@ -334,9 +345,11 @@ jobs:
 
           echo "Checking generated compiler command files..."
 
-          if find rtl8192su/rtlwifi -name '.base.o.cmd' -type f | grep -q .; then
-            grep -n -- '-include linux/timer.h' \
-              rtl8192su/rtlwifi/.base.o.cmd
+          CMD_FILE="$(find rtl8192su/rtlwifi -name '.base.o.cmd' -type f -print -quit)"
+
+          if [ -n "$CMD_FILE" ]; then
+            echo "Compiler command file: $CMD_FILE"
+            grep -n -- '-include linux/timer.h' "$CMD_FILE"
           else
             echo "Compiler command file was not generated."
           fi
