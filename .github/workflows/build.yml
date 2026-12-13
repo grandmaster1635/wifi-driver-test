@@ -170,14 +170,14 @@ jobs:
 
               p.write_text(source.replace(old, new))
 
-          # Timer header
+          # Required kernel headers
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
               if "#include <linux/timer.h>" not in source:
                   p.write_text("#include <linux/timer.h>\n" + source)
 
-          # Kernel structure compatibility
+          # Kernel 6.18 structure compatibility
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
                   continue
@@ -190,7 +190,7 @@ jobs:
               source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
               p.write_text(source)
 
-          # Replace old timer initialization
+          # Modern timer initialization
           replace(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
@@ -203,14 +203,14 @@ jobs:
           		    rtl_easy_concurrent_retrytimer_callback, 0);"""
           )
 
-          # Linux 6.18 timer deletion API
+          # Modern timer deletion
           replace(
               "base.c",
               "del_timer_sync(",
               "timer_delete_sync("
           )
 
-          # Watchdog timer callback
+          # Watchdog callback
           replace(
               "base.c",
               """void rtl_watch_dog_timer_callback(unsigned long data)
@@ -225,7 +225,7 @@ jobs:
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          # Dual MAC timer callback
+          # Dual MAC callback
           replace(
               "base.c",
               """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
@@ -252,7 +252,7 @@ jobs:
               "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
           )
 
-          # mac80211 API changes
+          # mac80211 callback signatures
           replace(
               "core.c",
               "static void rtl_op_stop(struct ieee80211_hw *hw)",
@@ -294,6 +294,53 @@ jobs:
           replace("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           replace("core.c", "bss_conf->aid", "vif->cfg.aid")
 
+          # Linux 6.18 time API
+          core = ROOT / "core.c"
+          source = core.read_text()
+
+          if "#include <linux/ktime.h>" not in source:
+              source = "#include <linux/ktime.h>\n" + source
+
+          if "#include <linux/jiffies.h>" not in source:
+              source = "#include <linux/jiffies.h>\n" + source
+
+          core.write_text(source)
+
+          replace(
+              "core.c",
+              "struct timeval ts;",
+              "",
+              expected=2
+          )
+
+          replace(
+              "core.c",
+              """do_gettimeofday(&ts);
+          	rtlhal->last_suspend_sec = ts.tv_sec;""",
+              "rtlhal->last_suspend_sec = ktime_get_real_seconds();"
+          )
+
+          replace(
+              "core.c",
+              """do_gettimeofday(&ts);
+          	if (ts.tv_sec - rtlhal->last_suspend_sec < 5)""",
+              """if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"""
+          )
+
+          # Start watchdog using the timer API
+          replace(
+              "core.c",
+              "rtl_watch_dog_timer_callback((unsigned long)hw);",
+              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
+          )
+
+          # Suspend uses the new stop callback signature
+          replace(
+              "core.c",
+              "rtl_op_stop(hw);",
+              "rtl_op_stop(hw, true);"
+          )
+
           # RX status API
           replace(
               "rtl8192su/trx.c",
@@ -328,6 +375,22 @@ jobs:
             rtl8192su/rtlwifi/base.h \
             rtl8192su/rtlwifi/wifi.h; then
             echo "Obsolete timer API remains."
+            exit 1
+          fi
+
+          echo "Checking obsolete time API..."
+
+          if grep -n -E 'struct timeval|do_gettimeofday' \
+            rtl8192su/rtlwifi/core.c; then
+            echo "Obsolete time API remains."
+            exit 1
+          fi
+
+          echo "Checking obsolete watchdog call..."
+
+          if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' \
+            rtl8192su/rtlwifi/core.c; then
+            echo "Obsolete watchdog call remains."
             exit 1
           fi
 
