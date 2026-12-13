@@ -21,16 +21,13 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential bc bison flex libssl-dev libelf-dev \
-            dwarves git python3 kmod gh
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3 kmod gh
 
       - name: Download Home Assistant OS
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch 18.4 \
-            https://github.com/home-assistant/operating-system.git haos
+          git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
 
       - name: Restore kernel cache
         id: kernel-cache
@@ -44,8 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch v6.18.58 \
-            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
       - name: Prepare kernel configuration
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -73,7 +69,6 @@ jobs:
           rm -f .scmversion localversion
           make olddefconfig
 
-          echo "Checking .config..."
           grep -Fx 'CONFIG_LOCALVERSION="-haos"' .config
           grep -Fx '# CONFIG_LOCALVERSION_AUTO is not set' .config
 
@@ -81,16 +76,9 @@ jobs:
           make -s syncconfig
 
           export LOCALVERSION=""
-
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
-
-          test "$VERSION" = "6.18.58-haos" || {
-            echo "ERROR: Expected 6.18.58-haos, got $VERSION"
-            exit 1
-          }
-
-          echo "Kernel configuration passed."
+          test "$VERSION" = "6.18.58-haos"
 
       - name: Patch cfg80211 allocation for RTL8191SU
         shell: bash
@@ -104,35 +92,37 @@ jobs:
           source = path.read_text()
 
           include = "#include <linux/vmalloc.h>\n"
-
           if include.strip() not in source:
               marker = "#include <linux/slab.h>\n"
-              if source.count(marker) != 1:
-                  raise SystemExit("Cannot locate linux/slab.h include")
+              if marker not in source:
+                  raise SystemExit("Cannot locate slab.h include")
               source = source.replace(marker, marker + include, 1)
 
-          old_alloc = "rdev = kzalloc(alloc_size, GFP_KERNEL);"
-          new_alloc = "rdev = kvzalloc(alloc_size, GFP_KERNEL);"
+          source, n = __import__("re").subn(
+              r"\brdev\s*=\s*kzalloc\s*\(\s*alloc_size\s*,\s*GFP_KERNEL\s*\)\s*;",
+              "rdev = kvzalloc(alloc_size, GFP_KERNEL);",
+              source,
+              count=1
+          )
+          if n != 1 and "rdev = kvzalloc(alloc_size, GFP_KERNEL);" not in source:
+              raise SystemExit("Cannot patch cfg80211 allocation")
 
-          if source.count(old_alloc) == 1:
-              source = source.replace(old_alloc, new_alloc, 1)
-          elif source.count(new_alloc) != 1:
-              raise SystemExit("Unexpected cfg80211 allocation")
+          source, n = __import__("re").subn(
+              r"\bkfree\s*\(\s*rdev\s*\)\s*;",
+              "kvfree(rdev);",
+              source
+          )
+          if n == 0 and source.count("kvfree(rdev);") != 3:
+              raise SystemExit("Cannot patch cfg80211 release operations")
 
-          old_free = "kfree(rdev);"
-          new_free = "kvfree(rdev);"
-
-          if source.count(old_free) == 3:
-              source = source.replace(old_free, new_free)
-          elif source.count(new_free) != 3:
-              raise SystemExit("Unexpected cfg80211 free operations")
+          if source.count("kvfree(rdev);") != 3:
+              raise SystemExit("Unexpected number of cfg80211 release operations")
 
           path.write_text(source)
-          print("cfg80211: kvzalloc/kvfree patch applied or verified")
+          print("cfg80211 allocation patch applied")
           PY
 
-          grep -n -E 'kvzalloc\(alloc_size|kvfree\(rdev\)' \
-            linux/net/wireless/core.c
+          grep -n -E 'kvzalloc\(alloc_size|kvfree\(rdev\)' linux/net/wireless/core.c
 
       - name: Build kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -140,22 +130,16 @@ jobs:
         run: |
           set -euo pipefail
           cd linux
-
           export LOCALVERSION=""
 
           VERSION="$(make -s kernelrelease)"
           echo "Building kernel: $VERSION"
-
-          if [ "$VERSION" != "6.18.58-haos" ]; then
-            echo "ERROR: Expected 6.18.58-haos, got $VERSION"
-            exit 1
-          fi
+          test "$VERSION" = "6.18.58-haos"
 
           make -j"$(nproc)" LOCALVERSION= bzImage modules
 
           test -f Module.symvers
           test -f net/wireless/cfg80211.ko
-
           echo "Kernel build completed."
 
       - name: Save kernel cache
@@ -170,38 +154,32 @@ jobs:
         run: |
           set -euo pipefail
           cd linux
-
           export LOCALVERSION=""
+
+          VERSION="$(make -s kernelrelease)"
+          echo "Kernel version: $VERSION"
+          test "$VERSION" = "6.18.58-haos"
 
           test -f Module.symvers
           test -f include/linux/timer.h
           test -f net/wireless/cfg80211.ko
 
-          VERSION="$(make -s kernelrelease)"
-          echo "Kernel version: $VERSION"
-
-          test "$VERSION" = "6.18.58-haos"
-
           grep -Fx 'CONFIG_LOCALVERSION="-haos"' .config
           grep -Fx '# CONFIG_LOCALVERSION_AUTO is not set' .config
-
           echo "Kernel verification passed."
 
       - name: Download RTL8191SU driver
         shell: bash
         run: |
           set -euo pipefail
-
           DRIVER_COMMIT="1f09c7a6eceffc92e63ddc636c174e8f3770eeb9"
 
           git clone https://github.com/chunkeey/rtl8192su.git rtl8192su
           cd rtl8192su
-
           git checkout --detach "$DRIVER_COMMIT"
-          test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
 
+          test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
           test -f firmwares/rtl8192sfw.bin
-          echo "RTL8191SU source verified."
 
       - name: Configure driver
         shell: bash
@@ -218,7 +196,6 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUGFS=n
           KMOD_OPTIONS += CONFIG_RTLWIFI_USB=m
           KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=n
-
           KMOD_OPTIONS += CONFIG_RTL8192SU=m
           KMOD_OPTIONS += CONFIG_RTL8192S_COMMON=m
 
@@ -261,26 +238,31 @@ jobs:
               p = ROOT / path
               source = p.read_text()
               count = source.count(old)
-
               if count != expected:
                   raise SystemExit(
-                      f"{path}: expected {expected} occurrence(s), "
-                      f"found {count}: {old[:100]!r}"
+                      f"{path}: expected {expected} occurrence(s), found {count}: {old[:100]!r}"
                   )
-
               p.write_text(source.replace(old, new))
+
+          def regex_replace(path, pattern, replacement, expected=1):
+              p = ROOT / path
+              source = p.read_text()
+              source, count = re.subn(pattern, replacement, source, count=expected)
+              if count != expected:
+                  raise SystemExit(
+                      f"{path}: regex expected {expected} match(es), found {count}: {pattern}"
+                  )
+              p.write_text(source)
 
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
-
               if "#include <linux/timer.h>" not in source:
                   p.write_text("#include <linux/timer.h>\n" + source)
 
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
                   continue
-
               source = p.read_text(errors="replace")
               source = source.replace("__kernel_time_t", "long")
               source = source.replace("sta->ht_cap", "sta->deflink.ht_cap")
@@ -303,12 +285,9 @@ jobs:
 
           replace("base.c", "del_timer_sync(", "timer_delete_sync(")
 
-          replace(
+          regex_replace(
               "base.c",
-              """void rtl_watch_dog_timer_callback(unsigned long data)
-          {
-          	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-          	struct rtl_priv *rtlpriv = rtl_priv(hw);""",
+              r"void\s+rtl_watch_dog_timer_callback\s*\(\s*unsigned long\s+data\s*\)\s*\{\s*struct ieee80211_hw\s*\*\s*hw\s*=\s*\(struct ieee80211_hw\s*\*\)\s*data\s*;\s*struct rtl_priv\s*\*\s*rtlpriv\s*=\s*rtl_priv\(hw\)\s*;",
               """void rtl_watch_dog_timer_callback(struct timer_list *timer)
           {
           	struct rtl_works *works =
@@ -317,12 +296,9 @@ jobs:
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          replace(
+          regex_replace(
               "base.c",
-              """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
-          {
-          	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
-          	struct rtl_priv *rtlpriv = rtl_priv(hw);""",
+              r"void\s+rtl_easy_concurrent_retrytimer_callback\s*\(\s*unsigned long\s+data\s*\)\s*\{\s*struct ieee80211_hw\s*\*\s*hw\s*=\s*\(struct ieee80211_hw\s*\*\)\s*data\s*;\s*struct rtl_priv\s*\*\s*rtlpriv\s*=\s*rtl_priv\(hw\)\s*;",
               """void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer)
           {
           	struct rtl_works *works =
@@ -355,14 +331,12 @@ jobs:
               "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)"
           )
 
-          replace(
+          regex_replace(
               "core.c",
+              r"static int\s+rtl_op_conf_tx\s*\(\s*struct ieee80211_hw\s*\*\s*hw\s*,\s*struct ieee80211_vif\s*\*\s*vif\s*,\s*u16\s+queue\s*,\s*const struct ieee80211_tx_queue_params\s*\*\s*param\s*\)\s*\{",
               """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
-          				  struct ieee80211_vif *vif, u16 queue,
-          				  const struct ieee80211_tx_queue_params *param)
-          {""",
-              """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
-          				  struct ieee80211_vif *vif, unsigned int link_id,
+          				  struct ieee80211_vif *vif,
+          				  unsigned int link_id,
           				  u16 queue,
           				  const struct ieee80211_tx_queue_params *param)
           {
@@ -375,12 +349,7 @@ jobs:
               "struct ieee80211_bss_conf *bss_conf, u64 changed)"
           )
 
-          replace(
-              "core.c",
-              "ieee80211_beacon_get(hw, vif)",
-              "ieee80211_beacon_get(hw, vif, 0)"
-          )
-
+          replace("core.c", "ieee80211_beacon_get(hw, vif)", "ieee80211_beacon_get(hw, vif, 0)")
           replace("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           replace("core.c", "bss_conf->aid", "vif->cfg.aid")
 
@@ -389,26 +358,22 @@ jobs:
 
           if "#include <linux/ktime.h>" not in source:
               source = "#include <linux/ktime.h>\n" + source
-
           if "#include <linux/jiffies.h>" not in source:
               source = "#include <linux/jiffies.h>\n" + source
-
           core.write_text(source)
 
           replace("core.c", "struct timeval ts;", "", expected=2)
 
           replace(
               "core.c",
-              """do_gettimeofday(&ts);
-          	rtlhal->last_suspend_sec = ts.tv_sec;""",
+              "do_gettimeofday(&ts);\n\trtlhal->last_suspend_sec = ts.tv_sec;",
               "rtlhal->last_suspend_sec = ktime_get_real_seconds();"
           )
 
           replace(
               "core.c",
-              """do_gettimeofday(&ts);
-          	if (ts.tv_sec - rtlhal->last_suspend_sec < 5)""",
-              """if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"""
+              "do_gettimeofday(&ts);\n\tif (ts.tv_sec - rtlhal->last_suspend_sec < 5)",
+              "if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"
           )
 
           replace(
@@ -419,17 +384,8 @@ jobs:
 
           replace("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
 
-          replace(
-              "rtl8192su/trx.c",
-              "rx_status->flag |= RX_FLAG_40MHZ;",
-              "rx_status->bw = RATE_INFO_BW_40;"
-          )
-
-          replace(
-              "rtl8192su/trx.c",
-              "rx_status->flag |= RX_FLAG_HT;",
-              "rx_status->encoding = RX_ENC_HT;"
-          )
+          replace("rtl8192su/trx.c", "rx_status->flag |= RX_FLAG_40MHZ;", "rx_status->bw = RATE_INFO_BW_40;")
+          replace("rtl8192su/trx.c", "rx_status->flag |= RX_FLAG_HT;", "rx_status->encoding = RX_ENC_HT;")
 
           replace(
               "rtl8192su/trx.c",
@@ -443,27 +399,21 @@ jobs:
               "rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer);"
           )
 
-          replace(
+          regex_replace(
               "ps.c",
-              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
-          				       rtlpriv->mac80211.assoc_id);""",
-              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
-          				       rtlpriv->mac80211.assoc_id, false);"""
+              r"u_buffed\s*=\s*ieee80211_check_tim\s*\(\s*tim_ie\s*,\s*tim_len\s*,\s*rtlpriv->mac80211\.assoc_id\s*\)\s*;",
+              "u_buffed = ieee80211_check_tim(tim_ie, tim_len, rtlpriv->mac80211.assoc_id, false);"
           )
 
-          replace(
+          regex_replace(
               "rc.c",
-              """
-          	if (rate_control_send_low(sta, priv_sta, txrc))
-          		return;
-
-          """,
-              ""
+              r"\s*if\s*\(\s*rate_control_send_low\(sta,\s*priv_sta,\s*txrc\)\s*\)\s*return\s*;\s*",
+              "\n"
           )
 
-          replace(
+          regex_replace(
               "rc.c",
-              "static void *rtl_rate_alloc(struct ieee80211_hw *hw, struct dentry *debugfsdir)",
+              r"static void \*rtl_rate_alloc\s*\(\s*struct ieee80211_hw \*hw\s*,\s*struct dentry \*debugfsdir\s*\)",
               "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
           )
 
@@ -487,12 +437,8 @@ jobs:
               )
 
           source, count = re.subn(pattern, add_diagnostic, source, count=1)
-
           if count != 1:
-              raise SystemExit(
-                  f"usb.c: expected one allocation call, found {count}"
-              )
-
+              raise SystemExit(f"usb.c: expected one allocation call, found {count}")
           usb_file.write_text(source)
 
           wifi_file = ROOT / "wifi.h"
@@ -514,30 +460,19 @@ jobs:
           def guard_power_tables(match):
               return "#ifndef CONFIG_RTL8191SU_ONLY\n" + match.group(0) + "\n#endif"
 
-          wifi_source, count = re.subn(
-              pattern,
-              guard_power_tables,
-              wifi_source,
-              count=1,
-          )
-
+          wifi_source, count = re.subn(pattern, guard_power_tables, wifi_source, count=1)
           if count != 1:
               raise SystemExit("Cannot isolate RTL8821AE power-limit arrays")
-
           wifi_file.write_text(wifi_source)
 
           for field in ("txpwr_limit_2_4g", "txpwr_limit_5g"):
               users = [
-                  str(p)
-                  for p in ROOT.rglob("*.c")
+                  str(p) for p in ROOT.rglob("*.c")
                   if "rtl8821ae" not in p.parts
                   and field in p.read_text(errors="replace")
               ]
-
               if users:
-                  raise SystemExit(
-                      f"Unexpected {field} use outside RTL8821AE: {users}"
-                  )
+                  raise SystemExit(f"Unexpected {field} use outside RTL8821AE: {users}")
 
           print("Linux 6.18 compatibility patches applied.")
           PY
@@ -548,55 +483,42 @@ jobs:
           set -euo pipefail
 
           if grep -R -n -E 'setup_timer\(|del_timer_sync\(' \
-            rtl8192su/rtlwifi/base.c \
-            rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/wifi.h; then
+            rtl8192su/rtlwifi/base.c rtl8192su/rtlwifi/base.h rtl8192su/rtlwifi/wifi.h; then
             echo "Old timer API remains."
             exit 1
           fi
 
-          if grep -n -E 'struct timeval|do_gettimeofday' \
-            rtl8192su/rtlwifi/core.c; then
+          if grep -n -E 'struct timeval|do_gettimeofday' rtl8192su/rtlwifi/core.c; then
             echo "Old time API remains."
             exit 1
           fi
 
-          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' \
-            rtl8192su/rtlwifi/rc.c; then
+          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' rtl8192su/rtlwifi/rc.c; then
             echo "Old rate-control API remains."
             exit 1
           fi
 
-          grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' \
-            rtl8192su/rtlwifi/ps.c
-
+          grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' rtl8192su/rtlwifi/ps.c
           grep -n -A1 'ieee80211_check_tim' rtl8192su/rtlwifi/ps.c
 
-          if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' \
-            rtl8192su/rtlwifi/core.c; then
+          if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' rtl8192su/rtlwifi/core.c; then
             echo "Old watchdog call remains."
             exit 1
           fi
 
-          if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' \
-            rtl8192su/rtlwifi/rtl8192su/trx.c; then
+          if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' rtl8192su/rtlwifi/rtl8192su/trx.c; then
             echo "Old RX flags remain."
             exit 1
           fi
 
-          grep -n 'ieee80211_beacon_get_template' \
-            rtl8192su/rtlwifi/rtl8192su/trx.c
-
-          grep -n 'requesting private memory' \
-            rtl8192su/rtlwifi/usb.c
-
+          grep -n 'ieee80211_beacon_get_template' rtl8192su/rtlwifi/rtl8192su/trx.c
+          grep -n 'requesting private memory' rtl8192su/rtlwifi/usb.c
           echo "Source checks passed."
 
       - name: Build driver
         shell: bash
         run: |
           set -euo pipefail
-
           export LOCALVERSION=""
 
           make -C rtl8192su \
@@ -604,8 +526,6 @@ jobs:
             KSRC="$GITHUB_WORKSPACE/linux" \
             LOCALVERSION= \
             V=1
-
-          echo "Checking CONFIG_RTL8191SU_ONLY..."
 
           find rtl8192su/rtlwifi -name '.*.cmd' -type f -print0 \
             | xargs -0 grep -l -- '-DCONFIG_RTL8191SU_ONLY'
@@ -628,7 +548,6 @@ jobs:
           find "$MODULES" -name '*.ko' -type f -print
 
           DRIVER="$MODULES/rtl8192su/rtl8192su.ko"
-
           modinfo "$DRIVER"
 
           VER="$(modinfo -F vermagic "$DRIVER")"
@@ -646,21 +565,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          mkdir -p package/modules
           mkdir -p package/modules/kernel/net/wireless
           mkdir -p package/firmware/RTL8192SU
 
-          cp linux/net/wireless/cfg80211.ko \
-            package/modules/kernel/net/wireless/cfg80211.ko
+          cp linux/net/wireless/cfg80211.ko package/modules/kernel/net/wireless/cfg80211.ko
 
-          find rtl8192su/rtlwifi -name '*.ko' -type f \
-            -exec cp --parents {} package/modules/ \;
+          find rtl8192su/rtlwifi -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
 
-          FIRMWARE="rtl8192su/firmwares/rtl8192sfw.bin"
-          test -f "$FIRMWARE"
-
-          cp "$FIRMWARE" \
-            package/firmware/RTL8192SU/rtl8192sfw.bin
+          cp rtl8192su/firmwares/rtl8192sfw.bin package/firmware/RTL8192SU/rtl8192sfw.bin
 
           cat > package/INSTALL.txt <<'EOF'
           Home Assistant OS: 18.4
@@ -671,17 +583,12 @@ jobs:
           Firmware:
           firmware/RTL8192SU/rtl8192sfw.bin
 
-          Kernel module:
-          modules/kernel/net/wireless/cfg80211.ko
-
-          IMPORTANT:
           cfg80211.ko was built with the kvzalloc/kvfree patch.
           Do not load it over the active cfg80211 module.
           A controlled replacement and reboot procedure is required.
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
-
           test -s rtl8191su-haos-package.tar.gz
           sha256sum rtl8191su-haos-package.tar.gz
 
@@ -703,13 +610,10 @@ jobs:
           TAG="rtl8191su-haos-18.4"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              rtl8191su-haos-package.tar.gz \
-              --repo "$GITHUB_REPOSITORY" \
-              --clobber
+            gh release upload "$TAG" rtl8191su-haos-package.tar.gz \
+              --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" \
-              rtl8191su-haos-package.tar.gz \
+            gh release create "$TAG" rtl8191su-haos-package.tar.gz \
               --repo "$GITHUB_REPOSITORY" \
               --title "RTL8191SU for Home Assistant OS 18.4" \
               --notes "RTL8191SU driver for HAOS 18.4, kernel 6.18.58-haos, USB ID 13D3:3323."
