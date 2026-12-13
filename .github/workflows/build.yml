@@ -15,11 +15,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3
+          sudo apt-get install -y \
+            build-essential bc bison flex \
+            libssl-dev libelf-dev dwarves \
+            git python3 kmod
 
       - name: Download Home Assistant OS
         run: |
-          git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
+          git clone --depth 1 --branch 18.4 \
+            https://github.com/home-assistant/operating-system.git haos
 
       - name: Restore kernel cache
         id: kernel-cache
@@ -31,15 +35,16 @@ jobs:
       - name: Show cache status
         run: |
           if [ "${{ steps.kernel-cache.outputs.cache-hit }}" = "true" ]; then
-            echo "Kernel cache FOUND. Full kernel compilation will be skipped."
+            echo "Kernel cache FOUND. Kernel compilation skipped."
           else
-            echo "Kernel cache NOT FOUND. Kernel will be compiled once and cached."
+            echo "Kernel cache NOT FOUND. Kernel will be compiled."
           fi
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          git clone --depth 1 --branch v6.18.58 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
       - name: Prepare kernel configuration
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -68,8 +73,7 @@ jobs:
           make olddefconfig
 
           VERSION="$(make -s kernelrelease)"
-          echo "Prepared kernel version: $VERSION"
-
+          echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
 
       - name: Build kernel symbols
@@ -104,79 +108,106 @@ jobs:
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
 
-          if [ "$VERSION" != "6.18.58-haos" ]; then
-            echo "Incorrect kernel version"
-            exit 1
-          fi
-
-          echo "Kernel cache is ready"
+          test "$VERSION" = "6.18.58-haos"
 
       - name: Download RTL8191SU driver
         run: |
-          git clone --depth 1 https://github.com/chunkeey/rtl8192su.git rtl8192su
+          set -e
 
-      - name: Configure driver for RTL8191SU only
+          DRIVER_COMMIT="1f09c7a6eceffc92e63ddc636c174e8f3770eeb9"
+
+          mkdir rtl8192su
+          cd rtl8192su
+
+          git init
+          git remote add origin https://github.com/chunkeey/rtl8192su.git
+          git fetch --depth 1 origin "$DRIVER_COMMIT"
+          git checkout --detach FETCH_HEAD
+
+          test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
+
+          echo "Driver source:"
+          git log -1 --oneline
+
+      - name: Configure RTL8191SU only
         run: |
           set -e
 
-          python3 - <<'PY'
-          from pathlib import Path
+          cat > rtl8192su/Makefile <<'EOF'
+          KSRC ?= /lib/modules/$(shell uname -r)/build
 
-          path = Path("rtl8192su/Makefile")
-          source = path.read_text()
+          KMOD_SRC := $(CURDIR)/rtlwifi
 
-          replacements = {
-              "KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=m":
-                  "KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=n",
+          KMOD_OPTIONS := CONFIG_RTL_CARDS=y
+          KMOD_OPTIONS += CONFIG_RTLWIFI=m
+          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUG=y
+          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUGFS=y
+          KMOD_OPTIONS += CONFIG_RTLWIFI_USB=m
+          KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=n
 
-              "KMOD_OPTIONS += CONFIG_RTL8192SE=m":
-                  "KMOD_OPTIONS += CONFIG_RTL8192SE=n",
+          KMOD_OPTIONS += CONFIG_RTL8192SU=m
+          KMOD_OPTIONS += CONFIG_RTL8192S_COMMON=m
 
-              "KMOD_OPTIONS += CONFIG_RTL8192CU=n CONFIG_RTL8192DE=n CONFIG_RTL8192CE=n CONFIG_RTL8192C_COMMON=n CONFIG_RTL8723AE=n CONFIG_RTL8188EE=n":
-                  "KMOD_OPTIONS += CONFIG_RTL8192CU=n CONFIG_RTL8192DE=n CONFIG_RTL8192CE=n CONFIG_RTL8192C_COMMON=n CONFIG_RTL8723AE=n CONFIG_RTL8188EE=n CONFIG_RTL8821AE=n CONFIG_RTL8192EE=n CONFIG_RTL8723BE=n"
-          }
+          KMOD_OPTIONS += CONFIG_RTL8192SE=n
+          KMOD_OPTIONS += CONFIG_RTL8192CU=n
+          KMOD_OPTIONS += CONFIG_RTL8192DE=n
+          KMOD_OPTIONS += CONFIG_RTL8192CE=n
+          KMOD_OPTIONS += CONFIG_RTL8192C_COMMON=n
+          KMOD_OPTIONS += CONFIG_RTL8723AE=n
+          KMOD_OPTIONS += CONFIG_RTL8723BE=n
+          KMOD_OPTIONS += CONFIG_RTL8723_COMMON=n
+          KMOD_OPTIONS += CONFIG_RTL8188EE=n
+          KMOD_OPTIONS += CONFIG_RTL8821AE=n
+          KMOD_OPTIONS += CONFIG_RTL8192EE=n
+          KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
 
-          for old, new in replacements.items():
-              if old not in source:
-                  raise SystemExit(
-                      "Expected Makefile entry not found: " + old
-                  )
-              source = source.replace(old, new, 1)
+          EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
 
-          path.write_text(source)
+          all:
+          	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
 
-          print("PCI drivers disabled")
-          print("RTL8192SE disabled")
-          print("Unnecessary Realtek drivers disabled")
-          print("RTL8192SU and RTL8192S common code retained")
-          PY
+          clean:
+          	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) clean
+
+          .PHONY: all clean
+          EOF
+
+          echo "RTL8191SU-only build configuration created."
 
       - name: Fix Linux 6.18 compatibility
         run: |
           set -e
 
-          find rtl8192su -type f \( -name '*.c' -o -name '*.h' \) -exec sed -i \
-            -e 's/__kernel_time_t/long/g' \
-            -e 's/sta->ht_cap/sta->deflink.ht_cap/g' \
-            -e 's/sta->supp_rates/sta->deflink.supp_rates/g' \
-            -e 's/sta->bandwidth/sta->deflink.bandwidth/g' \
-            -e 's/sta->vht_cap/sta->deflink.vht_cap/g' {} +
-
-      - name: Fix RTL8192 RX and mac80211 API
-        run: |
-          set -e
-
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          root = Path("rtl8192su/rtlwifi")
+          ROOT = Path("rtl8192su/rtlwifi")
 
-          for path in root.rglob("*"):
-              if path.suffix not in (".c", ".h"):
+          def patch(path, old, new, count=1):
+              p = ROOT / path
+              source = p.read_text()
+              found = source.count(old)
+
+              if found != count:
+                  raise SystemExit(
+                      f"{p}: expected {count} occurrence(s), found {found}: "
+                      f"{old[:100]!r}"
+                  )
+
+              p.write_text(source.replace(old, new, count))
+
+          # Modern kernel type and station layout.
+          for p in ROOT.rglob("*"):
+              if p.suffix not in (".c", ".h"):
                   continue
 
-              source = path.read_text(errors="replace")
+              source = p.read_text(errors="replace")
+
+              source = source.replace("__kernel_time_t", "long")
+              source = source.replace("sta->ht_cap", "sta->deflink.ht_cap")
+              source = source.replace("sta->supp_rates", "sta->deflink.supp_rates")
+              source = source.replace("sta->bandwidth", "sta->deflink.bandwidth")
+              source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
 
               source = source.replace(
                   "rx_status->flag |= RX_FLAG_40MHZ;",
@@ -193,69 +224,172 @@ jobs:
                   "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
               )
 
-              source = re.sub(
-                  r'\bpci_map_single\(\s*([^,]+),',
-                  r'dma_map_single(&\1->dev,',
-                  source
-              )
+              p.write_text(source)
 
-              source = re.sub(
-                  r'\bpci_unmap_single\(\s*([^,]+),',
-                  r'dma_unmap_single(&\1->dev,',
-                  source
-              )
+          # timer_setup() replaces removed setup_timer().
+          patch(
+              "base.c",
+              """	setup_timer(&rtlpriv->works.watchdog_timer,
+          		    rtl_watch_dog_timer_callback, (unsigned long)hw);
+          	setup_timer(&rtlpriv->works.dualmac_easyconcurrent_retrytimer,
+          		    rtl_easy_concurrent_retrytimer_callback, (unsigned long)hw);""",
+              """	timer_setup(&rtlpriv->works.watchdog_timer,
+          		    rtl_watch_dog_timer_callback, 0);
+          	timer_setup(&rtlpriv->works.dualmac_easyconcurrent_retrytimer,
+          		    rtl_easy_concurrent_retrytimer_callback, 0);"""
+          )
 
-              source = re.sub(
-                  r'\bpci_dma_mapping_error\(\s*([^,]+),',
-                  r'dma_mapping_error(&\1->dev,',
-                  source
-              )
+          patch(
+              "base.c",
+              """void rtl_watch_dog_timer_callback(unsigned long data)
+          {
+          	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
+          	struct rtl_priv *rtlpriv = rtl_priv(hw);""",
+              """void rtl_watch_dog_timer_callback(struct timer_list *timer)
+          {
+          	struct rtl_works *works =
+          		from_timer(works, timer, watchdog_timer);
+          	struct ieee80211_hw *hw = works->hw;
+          	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
+          )
 
-              source = re.sub(
-                  r'\bpci_map_page\(\s*([^,]+),',
-                  r'dma_map_page(&\1->dev,',
-                  source
-              )
+          patch(
+              "base.c",
+              """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
+          {
+          	struct ieee80211_hw *hw = (struct ieee80211_hw *)data;
+          	struct rtl_priv *rtlpriv = rtl_priv(hw);""",
+              """void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer)
+          {
+          	struct rtl_works *works =
+          		from_timer(works, timer, dualmac_easyconcurrent_retrytimer);
+          	struct ieee80211_hw *hw = works->hw;
+          	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
+          )
 
-              source = re.sub(
-                  r'\bpci_unmap_page\(\s*([^,]+),',
-                  r'dma_unmap_page(&\1->dev,',
-                  source
-              )
+          patch(
+              "base.h",
+              "void rtl_watch_dog_timer_callback(unsigned long data);",
+              "void rtl_watch_dog_timer_callback(struct timer_list *timer);"
+          )
 
-              source = source.replace("PCI_DMA_TODEVICE", "DMA_TO_DEVICE")
-              source = source.replace("PCI_DMA_FROMDEVICE", "DMA_FROM_DEVICE")
-              source = source.replace("PCI_DMA_BIDIRECTIONAL", "DMA_BIDIRECTIONAL")
+          patch(
+              "base.h",
+              "void rtl_easy_concurrent_retrytimer_callback(unsigned long data);",
+              "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
+          )
 
-              path.write_text(source)
+          # Start watchdog through the modern timer API.
+          patch(
+              "ps.c",
+              "rtl_watch_dog_timer_callback((unsigned long)hw);",
+              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
+          )
 
-          fallthrough_file = root / "rtl8821ae" / "hw.c"
+          patch(
+              "core.c",
+              "rtl_watch_dog_timer_callback((unsigned long)hw);",
+              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
+          )
 
-          if fallthrough_file.exists():
-              source = fallthrough_file.read_text()
+          # Linux 6.18 mac80211 callback signatures.
+          patch(
+              "core.c",
+              "static void rtl_op_stop(struct ieee80211_hw *hw)",
+              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)"
+          )
 
-              pattern = (
-                  r'(ret\s*=\s*7;\s*)'
-                  r'(?!/\*\s*fall through\s*\*/)'
-                  r'(case\s+RATR_INX_WIRELESS_AC_5N:)'
-              )
+          patch(
+              "core.c",
+              "static int rtl_op_config(struct ieee80211_hw *hw, u32 changed)",
+              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)"
+          )
 
-              source, count = re.subn(
-                  pattern,
-                  r'\1/* fall through */\n\t\t\2',
-                  source,
-                  count=1
-              )
+          patch(
+              "core.c",
+              """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
+          			  struct ieee80211_vif *vif, u16 queue,
+          			  const struct ieee80211_tx_queue_params *param)
+          {""",
+              """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
+          			  struct ieee80211_vif *vif, unsigned int link_id,
+          			  u16 queue,
+          			  const struct ieee80211_tx_queue_params *param)
+          {
+          	(void)link_id;"""
+          )
 
-              if count == 0 and "fall through" not in source:
-                  raise SystemExit(
-                      "Failed to patch implicit-fallthrough"
-                  )
+          patch(
+              "core.c",
+              "struct ieee80211_bss_conf *bss_conf, u32 changed)",
+              "struct ieee80211_bss_conf *bss_conf, u64 changed)"
+          )
 
-              fallthrough_file.write_text(source)
+          patch(
+              "core.c",
+              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{",
+              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{\n\t(void)suspend;"
+          )
 
-          print("Linux 6.18 compatibility patches applied")
+          patch(
+              "core.c",
+              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{",
+              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{\n\t(void)radio_idx;"
+          )
+
+          # Beacon API now requires a link ID.
+          patch(
+              "core.c",
+              "ieee80211_beacon_get(hw, vif)",
+              "ieee80211_beacon_get(hw, vif, 0)"
+          )
+
+          # Association state and AID moved to ieee80211_vif_cfg.
+          patch("core.c", "bss_conf->assoc", "vif->cfg.assoc")
+          patch("core.c", "bss_conf->aid", "vif->cfg.aid")
+
+          # Suspend/resume uses the updated stop callback.
+          patch("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
+
+          # struct timeval and do_gettimeofday() were removed.
+          patch(
+              "core.c",
+              "#include <linux/export.h>",
+              "#include <linux/export.h>\n#include <linux/timekeeping.h>"
+          )
+
+          patch("core.c", "\tstruct timeval ts;\n", "", count=2)
+
+          patch(
+              "core.c",
+              "\tdo_gettimeofday(&ts);\n\trtlhal->last_suspend_sec = ts.tv_sec;",
+              "\trtlhal->last_suspend_sec = ktime_get_real_seconds();"
+          )
+
+          patch(
+              "core.c",
+              "\tdo_gettimeofday(&ts);\n\tif (ts.tv_sec - rtlhal->last_suspend_sec < 5)",
+              "\tif (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"
+          )
+
+          print("Linux 6.18 compatibility patches applied successfully.")
           PY
+
+      - name: Check patched source
+        run: |
+          set -e
+
+          if grep -R -n \
+            -E 'setup_timer\(|do_gettimeofday\(|struct timeval|bss_conf->assoc|bss_conf->aid' \
+            rtl8192su/rtlwifi/base.c \
+            rtl8192su/rtlwifi/base.h \
+            rtl8192su/rtlwifi/core.c \
+            rtl8192su/rtlwifi/ps.c; then
+            echo "Old kernel API references remain."
+            exit 1
+          fi
+
+          echo "Old API references not found in patched files."
 
       - name: Build driver
         run: |
@@ -267,14 +401,22 @@ jobs:
             V=1 \
             KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
 
-      - name: Check module version
+      - name: Verify kernel modules
         run: |
           set -e
+
+          echo "Searching for RTL8191SU modules..."
+
+          find rtl8192su/rtlwifi -name '*.ko' -type f -print
 
           MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
           test -n "$MODULE"
 
-          echo "Found module: $MODULE"
+          test -f rtl8192su/rtlwifi/rtlwifi.ko
+          test -f rtl8192su/rtlwifi/rtl_usb.ko
+          test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
+
+          echo "RTL8191SU module: $MODULE"
 
           modinfo "$MODULE"
 
@@ -283,7 +425,10 @@ jobs:
 
           case "$VER" in
             6.18.58-haos*) ;;
-            *) echo "ERROR: incorrect kernel version"; exit 1 ;;
+            *)
+              echo "ERROR: incorrect kernel version"
+              exit 1
+              ;;
           esac
 
       - name: Prepare installation package
@@ -292,7 +437,8 @@ jobs:
 
           mkdir -p package/modules package/firmware/RTL8192SU
 
-          find rtl8192su -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
+          find rtl8192su -name '*.ko' -type f \
+            -exec cp --parents {} package/modules/ \;
 
           FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
           test -n "$FIRMWARE"
@@ -302,11 +448,18 @@ jobs:
           cat > package/INSTALL.txt <<'EOF'
           Home Assistant OS 18.4
           Kernel: 6.18.58-haos
+
           Driver: RTL8191SU
           USB ID: 13D3:3323
 
-          Kernel modules are in modules/
-          Firmware is in firmware/RTL8192SU/
+          Required modules:
+          rtlwifi.ko
+          rtl_usb.ko
+          rtl8192s-common.ko
+          rtl8192su.ko
+
+          Firmware:
+          firmware/RTL8192SU/rtl8192sfw.bin
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
