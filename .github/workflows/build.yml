@@ -80,6 +80,8 @@ jobs:
           rm -f include/config/kernel.release
           make -s syncconfig
 
+          export LOCALVERSION=""
+
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
 
@@ -139,11 +141,17 @@ jobs:
           set -euo pipefail
           cd linux
 
+          export LOCALVERSION=""
+
           VERSION="$(make -s kernelrelease)"
           echo "Building kernel: $VERSION"
-          test "$VERSION" = "6.18.58-haos"
 
-          make -j"$(nproc)" bzImage modules
+          if [ "$VERSION" != "6.18.58-haos" ]; then
+            echo "ERROR: Expected 6.18.58-haos, got $VERSION"
+            exit 1
+          fi
+
+          make -j"$(nproc)" LOCALVERSION= bzImage modules
 
           test -f Module.symvers
           test -f net/wireless/cfg80211.ko
@@ -163,12 +171,15 @@ jobs:
           set -euo pipefail
           cd linux
 
+          export LOCALVERSION=""
+
           test -f Module.symvers
           test -f include/linux/timer.h
           test -f net/wireless/cfg80211.ko
 
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
+
           test "$VERSION" = "6.18.58-haos"
 
           grep -Fx 'CONFIG_LOCALVERSION="-haos"' .config
@@ -586,12 +597,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          export LOCALVERSION=""
+
           make -C rtl8192su \
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
+            LOCALVERSION= \
             V=1
 
           echo "Checking CONFIG_RTL8191SU_ONLY..."
+
           find rtl8192su/rtlwifi -name '.*.cmd' -type f -print0 \
             | xargs -0 grep -l -- '-DCONFIG_RTL8191SU_ONLY'
 
