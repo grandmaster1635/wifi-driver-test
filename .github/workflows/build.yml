@@ -1,3 +1,4 @@
+
 name: RTL8191SU driver build test
 
 'on':
@@ -28,7 +29,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v5
+          key: haos-kernel-6.18.58-haos-x86_64-v6
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -54,22 +55,28 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
 
+          make olddefconfig
+
+          # Устанавливаем суффикс ПОСЛЕ всех конфигурационных фрагментов.
           scripts/config --file .config \
             --set-str LOCALVERSION "-haos" \
             --disable LOCALVERSION_AUTO \
             --disable WERROR
 
+          # Убираем возможные внешние суффиксы SCM.
           rm -f .scmversion localversion
-
-          make olddefconfig
 
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
 
           if [ "$VERSION" != "6.18.58-haos" ]; then
             echo "ERROR: Expected 6.18.58-haos, got $VERSION"
+            echo "LOCALVERSION configuration:"
+            grep -E 'CONFIG_LOCALVERSION=|CONFIG_LOCALVERSION_AUTO' .config || true
             exit 1
           fi
+
+          echo "Kernel version check passed."
 
       - name: Patch cfg80211 allocation for RTL8191SU
         shell: bash
@@ -135,7 +142,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v5
+          key: haos-kernel-6.18.58-haos-x86_64-v6
 
       - name: Verify kernel
         shell: bash
@@ -330,13 +337,13 @@ jobs:
           replace(
               "core.c",
               """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
-          			  struct ieee80211_vif *vif, u16 queue,
-          			  const struct ieee80211_tx_queue_params *param)
+          				  struct ieee80211_vif *vif, u16 queue,
+          				  const struct ieee80211_tx_queue_params *param)
           {""",
               """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
-          			  struct ieee80211_vif *vif, unsigned int link_id,
-          			  u16 queue,
-          			  const struct ieee80211_tx_queue_params *param)
+          				  struct ieee80211_vif *vif, unsigned int link_id,
+          				  u16 queue,
+          				  const struct ieee80211_tx_queue_params *param)
           {
           	(void)link_id;"""
           )
@@ -425,7 +432,8 @@ jobs:
 
           replace(
               "rc.c",
-              """	if (rate_control_send_low(sta, priv_sta, txrc))
+              """
+          	if (rate_control_send_low(sta, priv_sta, txrc))
           		return;
 
           """,
