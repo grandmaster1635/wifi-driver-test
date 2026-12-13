@@ -158,22 +158,26 @@ jobs:
 
           ROOT = Path("rtl8192su/rtlwifi")
 
+          def replace(path, old, new, expected=None):
+              p = ROOT / path
+              source = p.read_text()
+              count = source.count(old)
+
+              if count == 0:
+                  raise SystemExit(f"{path}: text not found: {old[:100]!r}")
+
+              if expected is not None and count != expected:
+                  raise SystemExit(
+                      f"{path}: expected {expected} occurrence(s), found {count}"
+                  )
+
+              p.write_text(source.replace(old, new))
+
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
               if "#include <linux/timer.h>" not in source:
-                  source = "#include <linux/timer.h>\n" + source
-              p.write_text(source)
-
-          def patch(path, old, new, count=1):
-              p = ROOT / path
-              source = p.read_text()
-              found = source.count(old)
-              if found != count:
-                  raise SystemExit(
-                      f"{p}: expected {count} occurrence(s), found {found}: {old[:100]!r}"
-                  )
-              p.write_text(source.replace(old, new, count))
+                  p.write_text("#include <linux/timer.h>\n" + source)
 
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
@@ -187,7 +191,21 @@ jobs:
               source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
               p.write_text(source)
 
-          patch(
+          # Linux 6.18 timer API
+          replace(
+              "base.c",
+              "del_timer_sync(",
+              "timer_delete_sync("
+          )
+
+          replace(
+              "base.c",
+              "from_timer(",
+              "timer_container_of("
+          )
+
+          # Modern timer callback declarations
+          replace(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
           		    rtl_watch_dog_timer_callback, (unsigned long)hw);
@@ -199,7 +217,7 @@ jobs:
           		    rtl_easy_concurrent_retrytimer_callback, 0);"""
           )
 
-          patch(
+          replace(
               "base.c",
               """void rtl_watch_dog_timer_callback(unsigned long data)
           {
@@ -208,12 +226,12 @@ jobs:
               """void rtl_watch_dog_timer_callback(struct timer_list *timer)
           {
           	struct rtl_works *works =
-          		from_timer(works, timer, watchdog_timer);
+          		timer_container_of(works, timer, watchdog_timer);
           	struct ieee80211_hw *hw = works->hw;
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          patch(
+          replace(
               "base.c",
               """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
           {
@@ -222,36 +240,37 @@ jobs:
               """void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer)
           {
           	struct rtl_works *works =
-          		from_timer(works, timer, dualmac_easyconcurrent_retrytimer);
+          		timer_container_of(works, timer, dualmac_easyconcurrent_retrytimer);
           	struct ieee80211_hw *hw = works->hw;
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          patch(
+          replace(
               "base.h",
               "void rtl_watch_dog_timer_callback(unsigned long data);",
               "void rtl_watch_dog_timer_callback(struct timer_list *timer);"
           )
 
-          patch(
+          replace(
               "base.h",
               "void rtl_easy_concurrent_retrytimer_callback(unsigned long data);",
               "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
           )
 
-          patch(
+          # mac80211 API changes
+          replace(
               "core.c",
               "static void rtl_op_stop(struct ieee80211_hw *hw)",
               "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)"
           )
 
-          patch(
+          replace(
               "core.c",
               "static int rtl_op_config(struct ieee80211_hw *hw, u32 changed)",
               "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)"
           )
 
-          patch(
+          replace(
               "core.c",
               """static int rtl_op_conf_tx(struct ieee80211_hw *hw,
           			  struct ieee80211_vif *vif, u16 queue,
@@ -265,69 +284,67 @@ jobs:
           	(void)link_id;"""
           )
 
-          patch(
+          replace(
               "core.c",
               "struct ieee80211_bss_conf *bss_conf, u32 changed)",
               "struct ieee80211_bss_conf *bss_conf, u64 changed)"
           )
 
-          patch(
+          replace(
               "core.c",
               "ieee80211_beacon_get(hw, vif)",
               "ieee80211_beacon_get(hw, vif, 0)"
           )
 
-          patch("core.c", "bss_conf->assoc", "vif->cfg.assoc")
-          patch("core.c", "bss_conf->aid", "vif->cfg.aid")
+          replace("core.c", "bss_conf->assoc", "vif->cfg.assoc")
+          replace("core.c", "bss_conf->aid", "vif->cfg.aid")
 
-          print("Compatibility patches applied.")
+          # RX status fields replaced old RX_FLAG_HT / RX_FLAG_40MHZ flags
+          replace(
+              "rtl8192su/trx.c",
+              "rx_status->flag |= RX_FLAG_40MHZ;",
+              "rx_status->bw = RATE_INFO_BW_40;"
+          )
+
+          replace(
+              "rtl8192su/trx.c",
+              "rx_status->flag |= RX_FLAG_HT;",
+              "rx_status->encoding = RX_ENC_HT;"
+          )
+
+          # Linux 6.18 beacon template API: offs comes before link_id
+          replace(
+              "rtl8192su/trx.c",
+              "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
+              "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
+          )
+
+          print("Linux 6.18 compatibility patches applied.")
           PY
-
-      - name: Configure timer header in Kbuild
-        run: |
-          set -e
-
-          KBUILD_FILE="rtl8192su/rtlwifi/Makefile"
-
-          test -f "$KBUILD_FILE"
-
-          if ! grep -q 'ccflags-y.*linux/timer.h' "$KBUILD_FILE"; then
-            printf '\nccflags-y += -include linux/timer.h\n' >> "$KBUILD_FILE"
-          fi
-
-          echo "Kbuild Makefile:"
-          tail -n 10 "$KBUILD_FILE"
-
-          grep -q 'ccflags-y.*linux/timer.h' "$KBUILD_FILE"
-          grep -q '#include <linux/timer.h>' rtl8192su/rtlwifi/base.c
 
       - name: Check patched source
         run: |
           set -e
 
-          echo "Checking timer headers:"
-          grep -n "linux/timer.h" \
+          echo "Checking obsolete timer API..."
+          if grep -R -n -E 'setup_timer\(|del_timer_sync\(|from_timer\(' \
             rtl8192su/rtlwifi/base.c \
             rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/wifi.h \
-            rtl8192su/rtlwifi/Makefile
+            rtl8192su/rtlwifi/wifi.h; then
+            echo "Obsolete timer API remains."
+            exit 1
+          fi
 
-          echo "Checking old timer API in RTL8191SU source files:"
+          echo "Checking obsolete RX flags..."
+          if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' rtl8192su/rtlwifi/rtl8192su/trx.c; then
+            echo "Obsolete RX flags remain."
+            exit 1
+          fi
 
-          for FILE in \
-            rtl8192su/rtlwifi/base.c \
-            rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/wifi.h \
-            rtl8192su/rtlwifi/core.c \
-            rtl8192su/rtlwifi/ps.c
-          do
-            if grep -n -E 'setup_timer\(' "$FILE"; then
-              echo "Old timer API remains in $FILE"
-              exit 1
-            fi
-          done
+          echo "Checking beacon template call..."
+          grep -n "ieee80211_beacon_get_template" rtl8192su/rtlwifi/rtl8192su/trx.c
 
-          echo "Source check passed."
+          echo "Source checks passed."
 
       - name: Build driver
         run: |
@@ -337,22 +354,6 @@ jobs:
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1
-
-      - name: Verify timer header was passed to compiler
-        if: always()
-        run: |
-          set -e
-
-          echo "Checking generated compiler command files..."
-
-          CMD_FILE="$(find rtl8192su/rtlwifi -name '.base.o.cmd' -type f -print -quit)"
-
-          if [ -n "$CMD_FILE" ]; then
-            echo "Compiler command file: $CMD_FILE"
-            grep -n -- '-include linux/timer.h' "$CMD_FILE"
-          else
-            echo "Compiler command file was not generated."
-          fi
 
       - name: Verify kernel modules
         run: |
