@@ -29,7 +29,7 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v3
+          key: haos-kernel-6.18.58-haos-x86_64-v4
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -58,7 +58,7 @@ jobs:
           scripts/config --disable WERROR
 
           rm -f localversion
-          echo "-haos" > localversion
+          printf '%s\n' '-haos' > .scmversion
 
           make olddefconfig
 
@@ -118,7 +118,7 @@ jobs:
         uses: actions/cache/save@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v3
+          key: haos-kernel-6.18.58-haos-x86_64-v4
 
       - name: Verify kernel
         run: |
@@ -567,24 +567,11 @@ jobs:
 
           VER="$(modinfo -F vermagic "$MODULE")"
           echo "Module vermagic: $VER"
-
-          case "$VER" in
-            6.18.58-haos*) ;;
-            *)
-              echo "Incorrect kernel version"
-              exit 1
-              ;;
-          esac
+          test "${VER%% *}" = "6.18.58-haos"
 
           CFGVER="$(modinfo -F vermagic linux/net/wireless/cfg80211.ko)"
           echo "cfg80211 vermagic: $CFGVER"
-          case "$CFGVER" in
-            6.18.58-haos*) ;;
-            *)
-              echo "Incorrect cfg80211 kernel version"
-              exit 1
-              ;;
-          esac
+          test "${CFGVER%% *}" = "6.18.58-haos"
 
       - name: Prepare installation package
         run: |
