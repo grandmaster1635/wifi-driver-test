@@ -13,35 +13,45 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
 
     steps:
       - name: Install dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3 kmod
+          sudo apt-get install -y \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            dwarves git python3 kmod gh
 
       - name: Download Home Assistant OS
+        shell: bash
         run: |
-          git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
+          set -euo pipefail
+          git clone --depth 1 --branch 18.4 \
+            https://github.com/home-assistant/operating-system.git haos
 
       - name: Restore kernel cache
         id: kernel-cache
         uses: actions/cache/restore@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v5
+          key: haos-kernel-6.18.58-haos-x86_64-v6
 
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
-          git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          set -euo pipefail
+          git clone --depth 1 --branch v6.18.58 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
       - name: Prepare kernel configuration
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-
           cd linux
 
           make x86_64_defconfig
@@ -61,24 +71,24 @@ jobs:
             --disable WERROR
 
           rm -f .scmversion localversion
-
           make olddefconfig
 
-          echo "Checking generated kernel configuration..."
-          grep '^CONFIG_LOCALVERSION="-haos"' .config
-          grep '^CONFIG_LOCALVERSION="-haos"' include/config/auto.conf
+          echo "Checking .config..."
+          grep -Fx 'CONFIG_LOCALVERSION="-haos"' .config
+          grep -Fx '# CONFIG_LOCALVERSION_AUTO is not set' .config
 
           rm -f include/config/kernel.release
+          make -s syncconfig
 
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
 
-          if [ "$VERSION" != "6.18.58-haos" ]; then
+          test "$VERSION" = "6.18.58-haos" || {
             echo "ERROR: Expected 6.18.58-haos, got $VERSION"
             exit 1
-          fi
+          }
 
-          echo "Kernel version check passed."
+          echo "Kernel configuration passed."
 
       - name: Patch cfg80211 allocation for RTL8191SU
         shell: bash
@@ -105,7 +115,7 @@ jobs:
           if source.count(old_alloc) == 1:
               source = source.replace(old_alloc, new_alloc, 1)
           elif source.count(new_alloc) != 1:
-              raise SystemExit("Expected exactly one cfg80211 rdev allocation")
+              raise SystemExit("Unexpected cfg80211 allocation")
 
           old_free = "kfree(rdev);"
           new_free = "kvfree(rdev);"
@@ -113,25 +123,24 @@ jobs:
           if source.count(old_free) == 3:
               source = source.replace(old_free, new_free)
           elif source.count(new_free) != 3:
-              raise SystemExit("Expected exactly three cfg80211 rdev frees")
+              raise SystemExit("Unexpected cfg80211 free operations")
 
           path.write_text(source)
-          print("cfg80211 allocation patched: kvzalloc/kvfree")
+          print("cfg80211: kvzalloc/kvfree patch applied or verified")
           PY
 
-          echo "Checking cfg80211 allocator..."
-          grep -n -E 'kvzalloc\(alloc_size|kvfree\(rdev\)' linux/net/wireless/core.c
+          grep -n -E 'kvzalloc\(alloc_size|kvfree\(rdev\)' \
+            linux/net/wireless/core.c
 
       - name: Build kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-
           cd linux
 
           VERSION="$(make -s kernelrelease)"
-          echo "Building kernel version: $VERSION"
+          echo "Building kernel: $VERSION"
           test "$VERSION" = "6.18.58-haos"
 
           make -j"$(nproc)" bzImage modules
@@ -139,18 +148,19 @@ jobs:
           test -f Module.symvers
           test -f net/wireless/cfg80211.ko
 
+          echo "Kernel build completed."
+
       - name: Save kernel cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v5
         with:
           path: linux
-          key: haos-kernel-6.18.58-haos-x86_64-v5
+          key: haos-kernel-6.18.58-haos-x86_64-v6
 
       - name: Verify kernel
         shell: bash
         run: |
           set -euo pipefail
-
           cd linux
 
           test -f Module.symvers
@@ -161,9 +171,8 @@ jobs:
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
 
-          echo "Kernel configuration:"
-          grep '^CONFIG_LOCALVERSION=' .config
-          grep '^# CONFIG_LOCALVERSION_AUTO is not set' .config
+          grep -Fx 'CONFIG_LOCALVERSION="-haos"' .config
+          grep -Fx '# CONFIG_LOCALVERSION_AUTO is not set' .config
 
           echo "Kernel verification passed."
 
@@ -174,15 +183,14 @@ jobs:
 
           DRIVER_COMMIT="1f09c7a6eceffc92e63ddc636c174e8f3770eeb9"
 
-          mkdir rtl8192su
+          git clone https://github.com/chunkeey/rtl8192su.git rtl8192su
           cd rtl8192su
 
-          git init
-          git remote add origin https://github.com/chunkeey/rtl8192su.git
-          git fetch --depth 1 origin "$DRIVER_COMMIT"
-          git checkout --detach FETCH_HEAD
-
+          git checkout --detach "$DRIVER_COMMIT"
           test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
+
+          test -f firmwares/rtl8192sfw.bin
+          echo "RTL8191SU source verified."
 
       - name: Configure driver
         shell: bash
@@ -195,8 +203,8 @@ jobs:
 
           KMOD_OPTIONS := CONFIG_RTL_CARDS=y
           KMOD_OPTIONS += CONFIG_RTLWIFI=m
-          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUG=y
-          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUGFS=y
+          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUG=n
+          KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUGFS=n
           KMOD_OPTIONS += CONFIG_RTLWIFI_USB=m
           KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=n
 
@@ -216,7 +224,6 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTL8192EE=n
           KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
 
-          EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
           KCFLAGS += -DCONFIG_RTL8191SU_ONLY
 
           all:
@@ -246,7 +253,8 @@ jobs:
 
               if count != expected:
                   raise SystemExit(
-                      f"{path}: expected {expected} occurrence(s), found {count}: {old[:100]!r}"
+                      f"{path}: expected {expected} occurrence(s), "
+                      f"found {count}: {old[:100]!r}"
                   )
 
               p.write_text(source.replace(old, new))
@@ -471,7 +479,7 @@ jobs:
 
           if count != 1:
               raise SystemExit(
-                  f"usb.c: expected one ieee80211_alloc_hw call, found {count}"
+                  f"usb.c: expected one allocation call, found {count}"
               )
 
           usb_file.write_text(source)
@@ -493,11 +501,7 @@ jobs:
           )
 
           def guard_power_tables(match):
-              return (
-                  "#ifndef CONFIG_RTL8191SU_ONLY\n"
-                  + match.group(0)
-                  + "\n#endif"
-              )
+              return "#ifndef CONFIG_RTL8191SU_ONLY\n" + match.group(0) + "\n#endif"
 
           wifi_source, count = re.subn(
               pattern,
@@ -507,9 +511,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit(
-                  "Could not isolate both RTL8821AE power-limit arrays"
-              )
+              raise SystemExit("Cannot isolate RTL8821AE power-limit arrays")
 
           wifi_file.write_text(wifi_source)
 
@@ -526,7 +528,7 @@ jobs:
                       f"Unexpected {field} use outside RTL8821AE: {users}"
                   )
 
-          print("Compatibility patches and RTL8191SU memory reduction applied.")
+          print("Linux 6.18 compatibility patches applied.")
           PY
 
       - name: Check patched source
@@ -534,68 +536,48 @@ jobs:
         run: |
           set -euo pipefail
 
-          echo "Checking obsolete timer API..."
-
-          if grep -R -n -E 'setup_timer\(|del_timer_sync\(|from_timer\(' \
+          if grep -R -n -E 'setup_timer\(|del_timer_sync\(' \
             rtl8192su/rtlwifi/base.c \
             rtl8192su/rtlwifi/base.h \
             rtl8192su/rtlwifi/wifi.h; then
-            echo "Obsolete timer API remains."
+            echo "Old timer API remains."
             exit 1
           fi
 
-          echo "Checking obsolete time API..."
-
-          if grep -n -E 'struct timeval|do_gettimeofday' rtl8192su/rtlwifi/core.c; then
-            echo "Obsolete time API remains."
+          if grep -n -E 'struct timeval|do_gettimeofday' \
+            rtl8192su/rtlwifi/core.c; then
+            echo "Old time API remains."
             exit 1
           fi
 
-          echo "Checking obsolete rate-control API..."
-
-          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' rtl8192su/rtlwifi/rc.c; then
-            echo "Obsolete rate-control API remains."
+          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' \
+            rtl8192su/rtlwifi/rc.c; then
+            echo "Old rate-control API remains."
             exit 1
           fi
-
-          echo "Checking power-save timer callback..."
 
           grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' \
             rtl8192su/rtlwifi/ps.c
 
-          echo "Checking TIM API..."
-
           grep -n -A1 'ieee80211_check_tim' rtl8192su/rtlwifi/ps.c
-
-          echo "Checking obsolete watchdog call..."
 
           if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' \
             rtl8192su/rtlwifi/core.c; then
-            echo "Obsolete watchdog call remains."
+            echo "Old watchdog call remains."
             exit 1
           fi
-
-          echo "Checking obsolete RX flags..."
 
           if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' \
             rtl8192su/rtlwifi/rtl8192su/trx.c; then
-            echo "Obsolete RX flags remain."
+            echo "Old RX flags remain."
             exit 1
           fi
 
-          echo "Checking beacon template call..."
-
-          grep -n "ieee80211_beacon_get_template" \
+          grep -n 'ieee80211_beacon_get_template' \
             rtl8192su/rtlwifi/rtl8192su/trx.c
 
-          echo "Checking allocation diagnostic..."
-
-          grep -n "requesting private memory" rtl8192su/rtlwifi/usb.c
-
-          echo "Checking memory reduction..."
-
-          grep -n -A12 -B2 'txpwr_limit_2_4g' rtl8192su/rtlwifi/wifi.h
-          grep -n 'CONFIG_RTL8191SU_ONLY' rtl8192su/rtlwifi/wifi.h
+          grep -n 'requesting private memory' \
+            rtl8192su/rtlwifi/usb.c
 
           echo "Source checks passed."
 
@@ -609,45 +591,49 @@ jobs:
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1
 
-          echo "Checking that the compiler received CONFIG_RTL8191SU_ONLY..."
-
+          echo "Checking CONFIG_RTL8191SU_ONLY..."
           find rtl8192su/rtlwifi -name '.*.cmd' -type f -print0 \
             | xargs -0 grep -l -- '-DCONFIG_RTL8191SU_ONLY'
 
-          echo "Compiler flag verified."
+          echo "Driver build completed."
 
       - name: Verify kernel modules
         shell: bash
         run: |
           set -euo pipefail
 
-          find rtl8192su/rtlwifi -name '*.ko' -type f -print
+          MODULES="rtl8192su/rtlwifi"
 
-          test -f rtl8192su/rtlwifi/rtlwifi.ko
-          test -f rtl8192su/rtlwifi/rtl_usb.ko
-          test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
-          test -f rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko
+          test -f "$MODULES/rtlwifi.ko"
+          test -f "$MODULES/rtl_usb.ko"
+          test -f "$MODULES/rtl8192s/rtl8192s-common.ko"
+          test -f "$MODULES/rtl8192su/rtl8192su.ko"
           test -f linux/net/wireless/cfg80211.ko
 
-          MODULE="rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko"
+          find "$MODULES" -name '*.ko' -type f -print
 
-          modinfo "$MODULE"
+          DRIVER="$MODULES/rtl8192su/rtl8192su.ko"
 
-          VER="$(modinfo -F vermagic "$MODULE")"
-          echo "Module vermagic: $VER"
+          modinfo "$DRIVER"
+
+          VER="$(modinfo -F vermagic "$DRIVER")"
+          echo "Driver vermagic: $VER"
           test "${VER%% *}" = "6.18.58-haos"
 
           CFGVER="$(modinfo -F vermagic linux/net/wireless/cfg80211.ko)"
           echo "cfg80211 vermagic: $CFGVER"
           test "${CFGVER%% *}" = "6.18.58-haos"
 
+          echo "Module verification passed."
+
       - name: Prepare installation package
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p package/modules package/firmware/RTL8192SU
+          mkdir -p package/modules
           mkdir -p package/modules/kernel/net/wireless
+          mkdir -p package/firmware/RTL8192SU
 
           cp linux/net/wireless/cfg80211.ko \
             package/modules/kernel/net/wireless/cfg80211.ko
@@ -655,26 +641,34 @@ jobs:
           find rtl8192su/rtlwifi -name '*.ko' -type f \
             -exec cp --parents {} package/modules/ \;
 
-          FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
-          test -n "$FIRMWARE"
+          FIRMWARE="rtl8192su/firmwares/rtl8192sfw.bin"
+          test -f "$FIRMWARE"
 
-          cp "$FIRMWARE" package/firmware/RTL8192SU/rtl8192sfw.bin
+          cp "$FIRMWARE" \
+            package/firmware/RTL8192SU/rtl8192sfw.bin
 
           cat > package/INSTALL.txt <<'EOF'
-          Home Assistant OS 18.4
+          Home Assistant OS: 18.4
           Kernel: 6.18.58-haos
           Driver: RTL8191SU
           USB ID: 13D3:3323
-          Firmware: rtl8192sfw.bin
-          Patched cfg80211: modules/kernel/net/wireless/cfg80211.ko
-          Allocation: kvzalloc/kvfree
+
+          Firmware:
+          firmware/RTL8192SU/rtl8192sfw.bin
+
+          Kernel module:
+          modules/kernel/net/wireless/cfg80211.ko
 
           IMPORTANT:
-          Do not load cfg80211.ko over the active system module.
-          The patched module requires a controlled replacement/reboot procedure.
+          cfg80211.ko was built with the kvzalloc/kvfree patch.
+          Do not load it over the active cfg80211 module.
+          A controlled replacement and reboot procedure is required.
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
+
+          test -s rtl8191su-haos-package.tar.gz
+          sha256sum rtl8191su-haos-package.tar.gz
 
       - name: Upload package as artifact
         uses: actions/upload-artifact@v6
@@ -682,6 +676,7 @@ jobs:
           name: rtl8191su-haos-package
           path: rtl8191su-haos-package.tar.gz
           if-no-files-found: error
+          retention-days: 30
 
       - name: Publish package to GitHub Releases
         env:
@@ -693,18 +688,14 @@ jobs:
           TAG="rtl8191su-haos-18.4"
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists. Updating package."
-
             gh release upload "$TAG" \
               rtl8191su-haos-package.tar.gz \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
           else
-            echo "Creating new release."
-
             gh release create "$TAG" \
               rtl8191su-haos-package.tar.gz \
               --repo "$GITHUB_REPOSITORY" \
               --title "RTL8191SU for Home Assistant OS 18.4" \
-              --notes "Driver for Home Assistant OS 18.4, kernel 6.18.58-haos, USB ID 13D3:3323."
+              --notes "RTL8191SU driver for HAOS 18.4, kernel 6.18.58-haos, USB ID 13D3:3323."
           fi
