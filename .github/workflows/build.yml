@@ -183,6 +183,13 @@ jobs:
 
           ROOT = Path("rtl8192su/rtlwifi")
 
+          # Include modern Linux timer API declarations.
+          for name in ("base.c", "base.h"):
+              p = ROOT / name
+              source = p.read_text()
+              if "#include <linux/timer.h>" not in source:
+                  p.write_text("#include <linux/timer.h>\n" + source)
+
           def patch(path, old, new, count=1):
               p = ROOT / path
               source = p.read_text()
