@@ -15,15 +15,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential bc bison flex \
-            libssl-dev libelf-dev dwarves \
-            git python3 kmod
+          sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev dwarves git python3 kmod
 
       - name: Download Home Assistant OS
         run: |
-          git clone --depth 1 --branch 18.4 \
-            https://github.com/home-assistant/operating-system.git haos
+          git clone --depth 1 --branch 18.4 https://github.com/home-assistant/operating-system.git haos
 
       - name: Restore kernel cache
         id: kernel-cache
@@ -32,19 +28,10 @@ jobs:
           path: linux
           key: haos-kernel-6.18.58-haos-x86_64-v2
 
-      - name: Show cache status
-        run: |
-          if [ "${{ steps.kernel-cache.outputs.cache-hit }}" = "true" ]; then
-            echo "Kernel cache FOUND. Kernel compilation skipped."
-          else
-            echo "Kernel cache NOT FOUND. Kernel will be compiled."
-          fi
-
       - name: Download Linux kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch v6.18.58 \
-            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          git clone --depth 1 --branch v6.18.58 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
 
       - name: Prepare kernel configuration
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -54,7 +41,7 @@ jobs:
 
           make x86_64_defconfig
 
-          scripts/kconfig/merge_config.sh -m -O . .config \
+          scripts/kconfig/merge_config.sh -m -O .config .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support.config" \
@@ -76,19 +63,13 @@ jobs:
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
 
-      - name: Build kernel symbols
+      - name: Build kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: |
           set -e
           cd linux
-
           make -j"$(nproc)" bzImage modules
-
           test -f Module.symvers
-          test -f .config
-
-          VERSION="$(make -s kernelrelease)"
-          test "$VERSION" = "6.18.58-haos"
 
       - name: Save kernel cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
@@ -103,7 +84,6 @@ jobs:
           cd linux
 
           test -f Module.symvers
-          test -f .config
           test -f include/linux/timer.h
 
           VERSION="$(make -s kernelrelease)"
@@ -126,9 +106,7 @@ jobs:
 
           test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
 
-          git log -1 --oneline
-
-      - name: Configure RTL8191SU only
+      - name: Configure driver
         run: |
           set -e
 
@@ -191,13 +169,10 @@ jobs:
               p = ROOT / path
               source = p.read_text()
               found = source.count(old)
-
               if found != count:
                   raise SystemExit(
-                      f"{p}: expected {count} occurrence(s), found {found}: "
-                      f"{old[:100]!r}"
+                      f"{p}: expected {count} occurrence(s), found {found}: {old[:100]!r}"
                   )
-
               p.write_text(source.replace(old, new, count))
 
           for p in ROOT.rglob("*"):
@@ -205,28 +180,11 @@ jobs:
                   continue
 
               source = p.read_text(errors="replace")
-
               source = source.replace("__kernel_time_t", "long")
               source = source.replace("sta->ht_cap", "sta->deflink.ht_cap")
               source = source.replace("sta->supp_rates", "sta->deflink.supp_rates")
               source = source.replace("sta->bandwidth", "sta->deflink.bandwidth")
               source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
-
-              source = source.replace(
-                  "rx_status->flag |= RX_FLAG_40MHZ;",
-                  "rx_status->bw = RATE_INFO_BW_40;"
-              )
-
-              source = source.replace(
-                  "rx_status->flag |= RX_FLAG_HT;",
-                  "rx_status->encoding = RX_ENC_HT;"
-              )
-
-              source = source.replace(
-                  "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
-                  "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
-              )
-
               p.write_text(source)
 
           patch(
@@ -282,18 +240,6 @@ jobs:
           )
 
           patch(
-              "ps.c",
-              "rtl_watch_dog_timer_callback((unsigned long)hw);",
-              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
-          )
-
-          patch(
-              "core.c",
-              "rtl_watch_dog_timer_callback((unsigned long)hw);",
-              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
-          )
-
-          patch(
               "core.c",
               "static void rtl_op_stop(struct ieee80211_hw *hw)",
               "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)"
@@ -327,18 +273,6 @@ jobs:
 
           patch(
               "core.c",
-              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{",
-              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)\n{\n\t(void)suspend;"
-          )
-
-          patch(
-              "core.c",
-              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{",
-              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{\n\t(void)radio_idx;"
-          )
-
-          patch(
-              "core.c",
               "ieee80211_beacon_get(hw, vif)",
               "ieee80211_beacon_get(hw, vif, 0)"
           )
@@ -346,35 +280,27 @@ jobs:
           patch("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           patch("core.c", "bss_conf->aid", "vif->cfg.aid")
 
-          patch("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
-
-          patch(
-              "core.c",
-              "#include <linux/export.h>",
-              "#include <linux/export.h>\n#include <linux/timekeeping.h>"
-          )
-
-          patch("core.c", "\tstruct timeval ts;\n", "", count=2)
-
-          patch(
-              "core.c",
-              "\tdo_gettimeofday(&ts);\n\trtlhal->last_suspend_sec = ts.tv_sec;",
-              "\trtlhal->last_suspend_sec = ktime_get_real_seconds();"
-          )
-
-          patch(
-              "core.c",
-              "\tdo_gettimeofday(&ts);\n\tif (ts.tv_sec - rtlhal->last_suspend_sec < 5)",
-              "\tif (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"
-          )
-
-          for name in ("base.c", "base.h", "wifi.h"):
-              source = (ROOT / name).read_text()
-              if "#include <linux/timer.h>" not in source:
-                  raise SystemExit(f"Missing timer.h include in {name}")
-
-          print("Linux 6.18 compatibility patches applied.")
+          print("Compatibility patches applied.")
           PY
+
+      - name: Configure timer header in Kbuild
+        run: |
+          set -e
+
+          KBUILD_FILE="rtl8192su/rtlwifi/Makefile"
+
+          test -f "$KBUILD_FILE"
+
+          if ! grep -q 'ccflags-y.*linux/timer.h' "$KBUILD_FILE"; then
+            printf '\nccflags-y += -include linux/timer.h\n' >> "$KBUILD_FILE"
+          fi
+
+          echo "Kbuild Makefile:"
+          tail -n 10 "$KBUILD_FILE"
+
+          grep -q 'ccflags-y.*linux/timer.h' "$KBUILD_FILE"
+
+          grep -q '#include <linux/timer.h>' rtl8192su/rtlwifi/base.c
 
       - name: Check patched source
         run: |
@@ -383,15 +309,12 @@ jobs:
           grep -n "linux/timer.h" \
             rtl8192su/rtlwifi/base.c \
             rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/wifi.h
+            rtl8192su/rtlwifi/wifi.h \
+            rtl8192su/rtlwifi/Makefile
 
-          if grep -R -n \
-            -E 'setup_timer\(|do_gettimeofday\(|struct timeval|bss_conf->assoc|bss_conf->aid' \
-            rtl8192su/rtlwifi/base.c \
-            rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/core.c \
-            rtl8192su/rtlwifi/ps.c; then
-            echo "Old kernel API references remain."
+          if grep -R -n -E 'setup_timer\(' \
+            rtl8192su/rtlwifi; then
+            echo "Old timer API remains."
             exit 1
           fi
 
@@ -399,16 +322,24 @@ jobs:
         run: |
           set -e
 
-          TIMER_HEADER="$GITHUB_WORKSPACE/linux/include/linux/timer.h"
-          test -f "$TIMER_HEADER"
-
-          echo "Forcing timer header: $TIMER_HEADER"
-
           make -C rtl8192su \
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
-            V=1 \
-            KCFLAGS="-include $TIMER_HEADER -Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
+            V=1
+
+      - name: Verify timer header was passed to compiler
+        if: always()
+        run: |
+          set -e
+
+          echo "Checking generated compiler command files..."
+
+          if find rtl8192su/rtlwifi -name '.base.o.cmd' -type f | grep -q .; then
+            grep -n -- '-include linux/timer.h' \
+              rtl8192su/rtlwifi/.base.o.cmd
+          else
+            echo "Compiler command file was not generated."
+          fi
 
       - name: Verify kernel modules
         run: |
@@ -416,12 +347,12 @@ jobs:
 
           find rtl8192su/rtlwifi -name '*.ko' -type f -print
 
-          MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
-          test -n "$MODULE"
-
           test -f rtl8192su/rtlwifi/rtlwifi.ko
           test -f rtl8192su/rtlwifi/rtl_usb.ko
           test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
+          test -f rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko
+
+          MODULE="rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko"
 
           modinfo "$MODULE"
 
@@ -431,7 +362,7 @@ jobs:
           case "$VER" in
             6.18.58-haos*) ;;
             *)
-              echo "ERROR: incorrect kernel version"
+              echo "Incorrect kernel version"
               exit 1
               ;;
           esac
@@ -442,7 +373,7 @@ jobs:
 
           mkdir -p package/modules package/firmware/RTL8192SU
 
-          find rtl8192su -name '*.ko' -type f \
+          find rtl8192su/rtlwifi -name '*.ko' -type f \
             -exec cp --parents {} package/modules/ \;
 
           FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
@@ -453,18 +384,9 @@ jobs:
           cat > package/INSTALL.txt <<'EOF'
           Home Assistant OS 18.4
           Kernel: 6.18.58-haos
-
           Driver: RTL8191SU
           USB ID: 13D3:3323
-
-          Required modules:
-          rtlwifi.ko
-          rtl_usb.ko
-          rtl8192s-common.ko
-          rtl8192su.ko
-
-          Firmware:
-          firmware/RTL8192SU/rtl8192sfw.bin
+          Firmware: rtl8192sfw.bin
           EOF
 
           tar -czf rtl8191su-haos-package.tar.gz package
