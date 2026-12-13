@@ -41,8 +41,10 @@ jobs:
         run: |
           set -e
           cd linux
+
           make x86_64_defconfig
-          scripts/kconfig/merge_config.sh -m -O .config .config \
+
+          scripts/kconfig/merge_config.sh -m .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support.config" \
@@ -50,12 +52,16 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
+
           scripts/config --set-str LOCALVERSION ""
           scripts/config --disable LOCALVERSION_AUTO
           scripts/config --disable WERROR
+
           rm -f localversion
           echo "-haos" > localversion
+
           make olddefconfig
+
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
