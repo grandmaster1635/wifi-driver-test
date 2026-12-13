@@ -7,6 +7,9 @@ name: RTL8191SU driver build test
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -154,14 +157,12 @@ jobs:
                   )
               p.write_text(source.replace(old, new))
 
-          # Required kernel headers
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
               if "#include <linux/timer.h>" not in source:
                   p.write_text("#include <linux/timer.h>\n" + source)
 
-          # Kernel 6.18 structure compatibility
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
                   continue
@@ -173,7 +174,6 @@ jobs:
               source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
               p.write_text(source)
 
-          # Modern timer initialization
           replace(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
@@ -186,10 +186,8 @@ jobs:
           		    rtl_easy_concurrent_retrytimer_callback, 0);"""
           )
 
-          # Modern timer deletion
           replace("base.c", "del_timer_sync(", "timer_delete_sync(")
 
-          # Watchdog callback
           replace(
               "base.c",
               """void rtl_watch_dog_timer_callback(unsigned long data)
@@ -204,7 +202,6 @@ jobs:
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          # Dual MAC callback
           replace(
               "base.c",
               """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
@@ -231,7 +228,6 @@ jobs:
               "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
           )
 
-          # mac80211 callback signatures
           replace(
               "core.c",
               "static void rtl_op_stop(struct ieee80211_hw *hw)",
@@ -273,7 +269,6 @@ jobs:
           replace("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           replace("core.c", "bss_conf->aid", "vif->cfg.aid")
 
-          # Linux 6.18 time API
           core = ROOT / "core.c"
           source = core.read_text()
 
@@ -301,17 +296,14 @@ jobs:
               """if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"""
           )
 
-          # Start watchdog using the timer API
           replace(
               "core.c",
               "rtl_watch_dog_timer_callback((unsigned long)hw);",
               "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
           )
 
-          # Suspend uses the new stop callback signature
           replace("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
 
-          # RX status API
           replace(
               "rtl8192su/trx.c",
               "rx_status->flag |= RX_FLAG_40MHZ;",
@@ -324,21 +316,18 @@ jobs:
               "rx_status->encoding = RX_ENC_HT;"
           )
 
-          # Beacon template API
           replace(
               "rtl8192su/trx.c",
               "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
               "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
           )
 
-          # Power-save timer callback API
           replace(
               "ps.c",
               "rtl_watch_dog_timer_callback((unsigned long)hw);",
               "rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer);"
           )
 
-          # Linux 6.18 ieee80211_check_tim API
           replace(
               "ps.c",
               """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
@@ -347,7 +336,6 @@ jobs:
           				       rtlpriv->mac80211.assoc_id, false);"""
           )
 
-          # mac80211 rate-control API
           replace(
               "rc.c",
               """	if (rate_control_send_low(sta, priv_sta, txrc))
@@ -363,7 +351,6 @@ jobs:
               "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
           )
 
-          # Allocation diagnostic: preserve the original call exactly.
           usb_file = ROOT / "usb.c"
           source = usb_file.read_text()
 
@@ -507,9 +494,32 @@ jobs:
 
           tar -czf rtl8191su-haos-package.tar.gz package
 
-      - name: Upload installation package
+      - name: Upload installation package as artifact
         uses: actions/upload-artifact@v6
         with:
           name: rtl8191su-haos-package
           path: rtl8191su-haos-package.tar.gz
           if-no-files-found: error
+
+      - name: Publish package to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+
+          TAG="rtl8191su-haos-18.4"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists. Updating package."
+            gh release upload "$TAG" \
+              rtl8191su-haos-package.tar.gz \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            echo "Creating new release."
+            gh release create "$TAG" \
+              rtl8191su-haos-package.tar.gz \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "RTL8191SU for Home Assistant OS 18.4" \
+              --notes "Driver for Home Assistant OS 18.4, kernel 6.18.58-haos, USB ID 13D3:3323."
+          fi
