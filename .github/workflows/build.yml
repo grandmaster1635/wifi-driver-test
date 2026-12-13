@@ -107,7 +107,6 @@ jobs:
 
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
-
           test "$VERSION" = "6.18.58-haos"
 
       - name: Download RTL8191SU driver
@@ -126,7 +125,6 @@ jobs:
 
           test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
 
-          echo "Driver source:"
           git log -1 --oneline
 
       - name: Configure RTL8191SU only
@@ -172,8 +170,6 @@ jobs:
           .PHONY: all clean
           EOF
 
-          echo "RTL8191SU-only build configuration created."
-
       - name: Fix Linux 6.18 compatibility
         run: |
           set -e
@@ -183,12 +179,13 @@ jobs:
 
           ROOT = Path("rtl8192su/rtlwifi")
 
-          # Include modern Linux timer API declarations.
-          for name in ("base.c", "base.h"):
+          # Ensure timer API is included in every relevant header/source.
+          for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
               if "#include <linux/timer.h>" not in source:
-                  p.write_text("#include <linux/timer.h>\n" + source)
+                  source = "#include <linux/timer.h>\n" + source
+              p.write_text(source)
 
           def patch(path, old, new, count=1):
               p = ROOT / path
@@ -233,7 +230,7 @@ jobs:
 
               p.write_text(source)
 
-          # timer_setup() replaces removed setup_timer().
+          # Convert old timers to timer_setup().
           patch(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
@@ -286,7 +283,7 @@ jobs:
               "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
           )
 
-          # Start watchdog through the modern timer API.
+          # Update watchdog invocations.
           patch(
               "ps.c",
               "rtl_watch_dog_timer_callback((unsigned long)hw);",
@@ -344,21 +341,17 @@ jobs:
               "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)\n{\n\t(void)radio_idx;"
           )
 
-          # Beacon API now requires a link ID.
           patch(
               "core.c",
               "ieee80211_beacon_get(hw, vif)",
               "ieee80211_beacon_get(hw, vif, 0)"
           )
 
-          # Association state and AID moved to ieee80211_vif_cfg.
           patch("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           patch("core.c", "bss_conf->aid", "vif->cfg.aid")
 
-          # Suspend/resume uses the updated stop callback.
           patch("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
 
-          # struct timeval and do_gettimeofday() were removed.
           patch(
               "core.c",
               "#include <linux/export.h>",
@@ -379,12 +372,23 @@ jobs:
               "\tif (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"
           )
 
-          print("Linux 6.18 compatibility patches applied successfully.")
+          # Fail early if timer header is not present.
+          for name in ("base.c", "base.h", "wifi.h"):
+              source = (ROOT / name).read_text()
+              if "#include <linux/timer.h>" not in source:
+                  raise SystemExit(f"Missing timer.h include in {name}")
+
+          print("Linux 6.18 compatibility patches applied.")
           PY
 
       - name: Check patched source
         run: |
           set -e
+
+          grep -n "linux/timer.h" \
+            rtl8192su/rtlwifi/base.c \
+            rtl8192su/rtlwifi/base.h \
+            rtl8192su/rtlwifi/wifi.h
 
           if grep -R -n \
             -E 'setup_timer\(|do_gettimeofday\(|struct timeval|bss_conf->assoc|bss_conf->aid' \
@@ -395,8 +399,6 @@ jobs:
             echo "Old kernel API references remain."
             exit 1
           fi
-
-          echo "Old API references not found in patched files."
 
       - name: Build driver
         run: |
@@ -412,8 +414,6 @@ jobs:
         run: |
           set -e
 
-          echo "Searching for RTL8191SU modules..."
-
           find rtl8192su/rtlwifi -name '*.ko' -type f -print
 
           MODULE="$(find rtl8192su -name rtl8192su.ko -type f | head -n 1)"
@@ -422,8 +422,6 @@ jobs:
           test -f rtl8192su/rtlwifi/rtlwifi.ko
           test -f rtl8192su/rtlwifi/rtl_usb.ko
           test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
-
-          echo "RTL8191SU module: $MODULE"
 
           modinfo "$MODULE"
 
