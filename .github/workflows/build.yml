@@ -128,10 +128,10 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
 
           EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
-          EXTRA_CFLAGS += -DCONFIG_RTL8191SU_ONLY
+          KCFLAGS += -DCONFIG_RTL8191SU_ONLY
 
           all:
-          	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
+          	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules KCFLAGS="$(KCFLAGS)"
 
           clean:
           	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) clean
@@ -380,8 +380,6 @@ jobs:
 
           usb_file.write_text(source)
 
-          # These tables are used only by RTL8821AE.
-          # RTL8191SU does not reference either field.
           wifi_file = ROOT / "wifi.h"
           wifi_source = wifi_file.read_text()
 
@@ -500,6 +498,12 @@ jobs:
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1
+
+          echo "Checking that the compiler received CONFIG_RTL8191SU_ONLY..."
+          find rtl8192su/rtlwifi -name '.*.cmd' -type f -print0 \
+            | xargs -0 grep -l -- '-DCONFIG_RTL8191SU_ONLY'
+
+          echo "Compiler flag verified."
 
       - name: Verify kernel modules
         run: |
