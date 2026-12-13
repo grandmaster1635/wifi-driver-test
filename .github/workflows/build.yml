@@ -160,6 +160,7 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
 
           EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
+          EXTRA_CFLAGS += -include $(KSRC)/include/linux/timer.h
 
           all:
           	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
@@ -402,7 +403,7 @@ jobs:
             -j"$(nproc)" \
             KSRC="$GITHUB_WORKSPACE/linux" \
             V=1 \
-            KCFLAGS="-include $GITHUB_WORKSPACE/linux/include/linux/timer.h -Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
+            KCFLAGS="-Wno-error -Wno-error=unused-variable -Wno-error=implicit-fallthrough -Wno-error=missing-prototypes"
 
       - name: Verify kernel modules
         run: |
