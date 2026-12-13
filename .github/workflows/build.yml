@@ -361,6 +361,40 @@ jobs:
               "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
           )
 
+          # Power-save timer callback API
+          replace(
+              "ps.c",
+              "rtl_watch_dog_timer_callback((unsigned long)hw);",
+              "rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer);"
+          )
+
+          # Linux 6.18 ieee80211_check_tim() now takes the S1G flag
+          replace(
+              "ps.c",
+              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
+          				       rtlpriv->mac80211.assoc_id);""",
+              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
+          				       rtlpriv->mac80211.assoc_id, false);"""
+          )
+
+          # mac80211 rate-control API
+          # _rtl_rc_get_highest_rix() already selects rate index 0 for
+          # management/special frames, so the removed private helper is redundant.
+          replace(
+              "rc.c",
+              """	if (rate_control_send_low(sta, priv_sta, txrc))
+          		return;
+
+          """,
+              ""
+          )
+
+          replace(
+              "rc.c",
+              "static void *rtl_rate_alloc(struct ieee80211_hw *hw, struct dentry *debugfsdir)",
+              "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
+          )
+
           print("Linux 6.18 compatibility patches applied.")
           PY
 
@@ -385,6 +419,21 @@ jobs:
             echo "Obsolete time API remains."
             exit 1
           fi
+
+          echo "Checking obsolete rate-control API..."
+
+          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' \
+            rtl8192su/rtlwifi/rc.c; then
+            echo "Obsolete rate-control API remains."
+            exit 1
+          fi
+
+          echo "Checking power-save timer callback..."
+          grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' \
+            rtl8192su/rtlwifi/ps.c
+
+          echo "Checking TIM API..."
+          grep -n -A1 'ieee80211_check_tim' rtl8192su/rtlwifi/ps.c
 
           echo "Checking obsolete watchdog call..."
 
