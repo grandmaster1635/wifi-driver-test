@@ -38,9 +38,7 @@ jobs:
         run: |
           set -e
           cd linux
-
           make x86_64_defconfig
-
           scripts/kconfig/merge_config.sh -m -O .config .config \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/haos.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/docker.config" \
@@ -49,16 +47,12 @@ jobs:
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-wireless-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/kernel/v6.18.y/device-support-pci.config" \
             "$GITHUB_WORKSPACE/haos/buildroot-external/board/pc/generic-x86-64/kernel.config"
-
           scripts/config --set-str LOCALVERSION ""
           scripts/config --disable LOCALVERSION_AUTO
           scripts/config --disable WERROR
-
           rm -f localversion
           echo "-haos" > localversion
-
           make olddefconfig
-
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
@@ -82,10 +76,8 @@ jobs:
         run: |
           set -e
           cd linux
-
           test -f Module.symvers
           test -f include/linux/timer.h
-
           VERSION="$(make -s kernelrelease)"
           echo "Kernel version: $VERSION"
           test "$VERSION" = "6.18.58-haos"
@@ -93,38 +85,29 @@ jobs:
       - name: Download RTL8191SU driver
         run: |
           set -e
-
           DRIVER_COMMIT="1f09c7a6eceffc92e63ddc636c174e8f3770eeb9"
-
           mkdir rtl8192su
           cd rtl8192su
-
           git init
           git remote add origin https://github.com/chunkeey/rtl8192su.git
           git fetch --depth 1 origin "$DRIVER_COMMIT"
           git checkout --detach FETCH_HEAD
-
           test "$(git rev-parse HEAD)" = "$DRIVER_COMMIT"
 
       - name: Configure driver
         run: |
           set -e
-
           cat > rtl8192su/Makefile <<'EOF'
           KSRC ?= /lib/modules/$(shell uname -r)/build
-
           KMOD_SRC := $(CURDIR)/rtlwifi
-
           KMOD_OPTIONS := CONFIG_RTL_CARDS=y
           KMOD_OPTIONS += CONFIG_RTLWIFI=m
           KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUG=y
           KMOD_OPTIONS += CONFIG_RTLWIFI_DEBUGFS=y
           KMOD_OPTIONS += CONFIG_RTLWIFI_USB=m
           KMOD_OPTIONS += CONFIG_RTLWIFI_PCI=n
-
           KMOD_OPTIONS += CONFIG_RTL8192SU=m
           KMOD_OPTIONS += CONFIG_RTL8192S_COMMON=m
-
           KMOD_OPTIONS += CONFIG_RTL8192SE=n
           KMOD_OPTIONS += CONFIG_RTL8192CU=n
           KMOD_OPTIONS += CONFIG_RTL8192DE=n
@@ -137,22 +120,17 @@ jobs:
           KMOD_OPTIONS += CONFIG_RTL8821AE=n
           KMOD_OPTIONS += CONFIG_RTL8192EE=n
           KMOD_OPTIONS += CONFIG_RTLBTCOEXIST=n
-
           EXTRA_CFLAGS += -DDEBUG -DCONFIG_RTLWIFI_DEBUGFS=m
-
           all:
           	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) $(KMOD_OPTIONS) modules EXTRA_CFLAGS="$(EXTRA_CFLAGS)"
-
           clean:
           	$(MAKE) -C $(KSRC) M=$(KMOD_SRC) clean
-
           .PHONY: all clean
           EOF
 
-      - name: Fix Linux 6.18 compatibility
+      - name: Fix Linux 6.18 compatibility and add diagnostics
         run: |
           set -e
-
           python3 - <<'PY'
           from pathlib import Path
 
@@ -162,26 +140,19 @@ jobs:
               p = ROOT / path
               source = p.read_text()
               count = source.count(old)
-
               if count != expected:
-                  raise SystemExit(
-                      f"{path}: expected {expected} occurrence(s), found {count}: {old[:100]!r}"
-                  )
-
+                  raise SystemExit(f"{path}: expected {expected} occurrence(s), found {count}: {old[:100]!r}")
               p.write_text(source.replace(old, new))
 
-          # Required kernel headers
           for name in ("base.c", "base.h", "wifi.h"):
               p = ROOT / name
               source = p.read_text()
               if "#include <linux/timer.h>" not in source:
                   p.write_text("#include <linux/timer.h>\n" + source)
 
-          # Kernel 6.18 structure compatibility
           for p in ROOT.rglob("*"):
               if p.suffix not in (".c", ".h"):
                   continue
-
               source = p.read_text(errors="replace")
               source = source.replace("__kernel_time_t", "long")
               source = source.replace("sta->ht_cap", "sta->deflink.ht_cap")
@@ -190,7 +161,6 @@ jobs:
               source = source.replace("sta->vht_cap", "sta->deflink.vht_cap")
               p.write_text(source)
 
-          # Modern timer initialization
           replace(
               "base.c",
               """	setup_timer(&rtlpriv->works.watchdog_timer,
@@ -202,15 +172,8 @@ jobs:
           	timer_setup(&rtlpriv->works.dualmac_easyconcurrent_retrytimer,
           		    rtl_easy_concurrent_retrytimer_callback, 0);"""
           )
+          replace("base.c", "del_timer_sync(", "timer_delete_sync(")
 
-          # Modern timer deletion
-          replace(
-              "base.c",
-              "del_timer_sync(",
-              "timer_delete_sync("
-          )
-
-          # Watchdog callback
           replace(
               "base.c",
               """void rtl_watch_dog_timer_callback(unsigned long data)
@@ -225,7 +188,6 @@ jobs:
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          # Dual MAC callback
           replace(
               "base.c",
               """void rtl_easy_concurrent_retrytimer_callback(unsigned long data)
@@ -240,30 +202,15 @@ jobs:
           	struct rtl_priv *rtlpriv = rtl_priv(hw);"""
           )
 
-          replace(
-              "base.h",
-              "void rtl_watch_dog_timer_callback(unsigned long data);",
-              "void rtl_watch_dog_timer_callback(struct timer_list *timer);"
-          )
+          replace("base.h", "void rtl_watch_dog_timer_callback(unsigned long data);",
+                  "void rtl_watch_dog_timer_callback(struct timer_list *timer);")
+          replace("base.h", "void rtl_easy_concurrent_retrytimer_callback(unsigned long data);",
+                  "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);")
 
-          replace(
-              "base.h",
-              "void rtl_easy_concurrent_retrytimer_callback(unsigned long data);",
-              "void rtl_easy_concurrent_retrytimer_callback(struct timer_list *timer);"
-          )
-
-          # mac80211 callback signatures
-          replace(
-              "core.c",
-              "static void rtl_op_stop(struct ieee80211_hw *hw)",
-              "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)"
-          )
-
-          replace(
-              "core.c",
-              "static int rtl_op_config(struct ieee80211_hw *hw, u32 changed)",
-              "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)"
-          )
+          replace("core.c", "static void rtl_op_stop(struct ieee80211_hw *hw)",
+                  "static void rtl_op_stop(struct ieee80211_hw *hw, bool suspend)")
+          replace("core.c", "static int rtl_op_config(struct ieee80211_hw *hw, u32 changed)",
+                  "static int rtl_op_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)")
 
           replace(
               "core.c",
@@ -279,208 +226,130 @@ jobs:
           	(void)link_id;"""
           )
 
-          replace(
-              "core.c",
-              "struct ieee80211_bss_conf *bss_conf, u32 changed)",
-              "struct ieee80211_bss_conf *bss_conf, u64 changed)"
-          )
-
-          replace(
-              "core.c",
-              "ieee80211_beacon_get(hw, vif)",
-              "ieee80211_beacon_get(hw, vif, 0)"
-          )
-
+          replace("core.c", "struct ieee80211_bss_conf *bss_conf, u32 changed)",
+                  "struct ieee80211_bss_conf *bss_conf, u64 changed)")
+          replace("core.c", "ieee80211_beacon_get(hw, vif)", "ieee80211_beacon_get(hw, vif, 0)")
           replace("core.c", "bss_conf->assoc", "vif->cfg.assoc")
           replace("core.c", "bss_conf->aid", "vif->cfg.aid")
 
-          # Linux 6.18 time API
           core = ROOT / "core.c"
           source = core.read_text()
-
           if "#include <linux/ktime.h>" not in source:
               source = "#include <linux/ktime.h>\n" + source
-
           if "#include <linux/jiffies.h>" not in source:
               source = "#include <linux/jiffies.h>\n" + source
-
           core.write_text(source)
 
-          replace(
-              "core.c",
-              "struct timeval ts;",
-              "",
-              expected=2
-          )
-
-          replace(
-              "core.c",
-              """do_gettimeofday(&ts);
+          replace("core.c", "struct timeval ts;", "", expected=2)
+          replace("core.c",
+                  """do_gettimeofday(&ts);
           	rtlhal->last_suspend_sec = ts.tv_sec;""",
-              "rtlhal->last_suspend_sec = ktime_get_real_seconds();"
-          )
-
-          replace(
-              "core.c",
-              """do_gettimeofday(&ts);
+                  "rtlhal->last_suspend_sec = ktime_get_real_seconds();")
+          replace("core.c",
+                  """do_gettimeofday(&ts);
           	if (ts.tv_sec - rtlhal->last_suspend_sec < 5)""",
-              """if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)"""
-          )
+                  """if (ktime_get_real_seconds() - rtlhal->last_suspend_sec < 5)""")
 
-          # Start watchdog using the timer API
-          replace(
-              "core.c",
-              "rtl_watch_dog_timer_callback((unsigned long)hw);",
-              "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);"
-          )
+          replace("core.c", "rtl_watch_dog_timer_callback((unsigned long)hw);",
+                  "mod_timer(&rtlpriv->works.watchdog_timer, jiffies);")
+          replace("core.c", "rtl_op_stop(hw);", "rtl_op_stop(hw, true);")
 
-          # Suspend uses the new stop callback signature
-          replace(
-              "core.c",
-              "rtl_op_stop(hw);",
-              "rtl_op_stop(hw, true);"
-          )
+          replace("rtl8192su/trx.c", "rx_status->flag |= RX_FLAG_40MHZ;",
+                  "rx_status->bw = RATE_INFO_BW_40;")
+          replace("rtl8192su/trx.c", "rx_status->flag |= RX_FLAG_HT;",
+                  "rx_status->encoding = RX_ENC_HT;")
+          replace("rtl8192su/trx.c",
+                  "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
+                  "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)")
 
-          # RX status API
-          replace(
-              "rtl8192su/trx.c",
-              "rx_status->flag |= RX_FLAG_40MHZ;",
-              "rx_status->bw = RATE_INFO_BW_40;"
-          )
-
-          replace(
-              "rtl8192su/trx.c",
-              "rx_status->flag |= RX_FLAG_HT;",
-              "rx_status->encoding = RX_ENC_HT;"
-          )
-
-          # Beacon template API
-          replace(
-              "rtl8192su/trx.c",
-              "ieee80211_beacon_get_template(hw, mac->vif, &offs)",
-              "ieee80211_beacon_get_template(hw, mac->vif, &offs, 0)"
-          )
-
-          # Power-save timer callback API
-          replace(
-              "ps.c",
-              "rtl_watch_dog_timer_callback((unsigned long)hw);",
-              "rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer);"
-          )
-
-          # Linux 6.18 ieee80211_check_tim() now takes the S1G flag
-          replace(
-              "ps.c",
-              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
+          replace("ps.c", "rtl_watch_dog_timer_callback((unsigned long)hw);",
+                  "rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer);")
+          replace("ps.c",
+                  """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
           				       rtlpriv->mac80211.assoc_id);""",
-              """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
-          				       rtlpriv->mac80211.assoc_id, false);"""
-          )
+                  """u_buffed = ieee80211_check_tim(tim_ie, tim_len,
+          				       rtlpriv->mac80211.assoc_id, false);""")
 
-          # mac80211 rate-control API
-          replace(
-              "rc.c",
-              """	if (rate_control_send_low(sta, priv_sta, txrc))
+          replace("rc.c",
+                  """	if (rate_control_send_low(sta, priv_sta, txrc))
           		return;
 
-          """,
-              ""
-          )
+          """, "")
+          replace("rc.c",
+                  "static void *rtl_rate_alloc(struct ieee80211_hw *hw, struct dentry *debugfsdir)",
+                  "static void *rtl_rate_alloc(struct ieee80211_hw *hw)")
 
           replace(
-              "rc.c",
-              "static void *rtl_rate_alloc(struct ieee80211_hw *hw, struct dentry *debugfsdir)",
-              "static void *rtl_rate_alloc(struct ieee80211_hw *hw)"
+              "usb.c",
+              """	hw = ieee80211_alloc_hw(sizeof(struct rtl_priv) +
+          				 sizeof(struct rtl_usb_priv), &rtl_ops);""",
+              """	pr_info("rtl_usb: requesting private memory: rtl_priv=%zu bytes, rtl_usb_priv=%zu bytes, total=%zu bytes\\n",
+          		sizeof(struct rtl_priv),
+          		sizeof(struct rtl_usb_priv),
+          		sizeof(struct rtl_priv) + sizeof(struct rtl_usb_priv));
+
+          	hw = ieee80211_alloc_hw(sizeof(struct rtl_priv) +
+          				 sizeof(struct rtl_usb_priv), &rtl_ops);"""
           )
 
-          print("Linux 6.18 compatibility patches applied.")
+          print("Compatibility patches and allocation diagnostics applied.")
           PY
 
       - name: Check patched source
         run: |
           set -e
-
           echo "Checking obsolete timer API..."
-
-          if grep -R -n -E 'setup_timer\(|del_timer_sync\(|from_timer\(' \
-            rtl8192su/rtlwifi/base.c \
-            rtl8192su/rtlwifi/base.h \
-            rtl8192su/rtlwifi/wifi.h; then
+          if grep -R -n -E 'setup_timer\(|del_timer_sync\(|from_timer\(' rtl8192su/rtlwifi/base.c rtl8192su/rtlwifi/base.h rtl8192su/rtlwifi/wifi.h; then
             echo "Obsolete timer API remains."
             exit 1
           fi
-
           echo "Checking obsolete time API..."
-
-          if grep -n -E 'struct timeval|do_gettimeofday' \
-            rtl8192su/rtlwifi/core.c; then
+          if grep -n -E 'struct timeval|do_gettimeofday' rtl8192su/rtlwifi/core.c; then
             echo "Obsolete time API remains."
             exit 1
           fi
-
           echo "Checking obsolete rate-control API..."
-
-          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' \
-            rtl8192su/rtlwifi/rc.c; then
+          if grep -n -E 'rate_control_send_low|struct dentry \*debugfsdir' rtl8192su/rtlwifi/rc.c; then
             echo "Obsolete rate-control API remains."
             exit 1
           fi
-
           echo "Checking power-save timer callback..."
-          grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' \
-            rtl8192su/rtlwifi/ps.c
-
+          grep -n 'rtl_watch_dog_timer_callback(&rtlpriv->works.watchdog_timer)' rtl8192su/rtlwifi/ps.c
           echo "Checking TIM API..."
           grep -n -A1 'ieee80211_check_tim' rtl8192su/rtlwifi/ps.c
-
           echo "Checking obsolete watchdog call..."
-
-          if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' \
-            rtl8192su/rtlwifi/core.c; then
+          if grep -n 'rtl_watch_dog_timer_callback((unsigned long)hw)' rtl8192su/rtlwifi/core.c; then
             echo "Obsolete watchdog call remains."
             exit 1
           fi
-
           echo "Checking obsolete RX flags..."
-
-          if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' \
-            rtl8192su/rtlwifi/rtl8192su/trx.c; then
+          if grep -n -E 'RX_FLAG_HT|RX_FLAG_40MHZ' rtl8192su/rtlwifi/rtl8192su/trx.c; then
             echo "Obsolete RX flags remain."
             exit 1
           fi
-
           echo "Checking beacon template call..."
           grep -n "ieee80211_beacon_get_template" rtl8192su/rtlwifi/rtl8192su/trx.c
-
+          echo "Checking allocation diagnostic..."
+          grep -n "requesting private memory" rtl8192su/rtlwifi/usb.c
           echo "Source checks passed."
 
       - name: Build driver
         run: |
           set -e
-
-          make -C rtl8192su \
-            -j"$(nproc)" \
-            KSRC="$GITHUB_WORKSPACE/linux" \
-            V=1
+          make -C rtl8192su -j"$(nproc)" KSRC="$GITHUB_WORKSPACE/linux" V=1
 
       - name: Verify kernel modules
         run: |
           set -e
-
           find rtl8192su/rtlwifi -name '*.ko' -type f -print
-
           test -f rtl8192su/rtlwifi/rtlwifi.ko
           test -f rtl8192su/rtlwifi/rtl_usb.ko
           test -f rtl8192su/rtlwifi/rtl8192s/rtl8192s-common.ko
           test -f rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko
-
           MODULE="rtl8192su/rtlwifi/rtl8192su/rtl8192su.ko"
-
           modinfo "$MODULE"
-
           VER="$(modinfo -F vermagic "$MODULE")"
           echo "Module vermagic: $VER"
-
           case "$VER" in
             6.18.58-haos*) ;;
             *)
@@ -492,17 +361,11 @@ jobs:
       - name: Prepare installation package
         run: |
           set -e
-
           mkdir -p package/modules package/firmware/RTL8192SU
-
-          find rtl8192su/rtlwifi -name '*.ko' -type f \
-            -exec cp --parents {} package/modules/ \;
-
+          find rtl8192su/rtlwifi -name '*.ko' -type f -exec cp --parents {} package/modules/ \;
           FIRMWARE="$(find rtl8192su -name rtl8192sfw.bin -type f | head -n 1)"
           test -n "$FIRMWARE"
-
           cp "$FIRMWARE" package/firmware/RTL8192SU/rtl8192sfw.bin
-
           cat > package/INSTALL.txt <<'EOF'
           Home Assistant OS 18.4
           Kernel: 6.18.58-haos
@@ -510,7 +373,6 @@ jobs:
           USB ID: 13D3:3323
           Firmware: rtl8192sfw.bin
           EOF
-
           tar -czf rtl8191su-haos-package.tar.gz package
 
       - name: Upload installation package
