@@ -23,7 +23,7 @@ jobs:
 
       - name: Restore kernel cache
         id: kernel-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: linux
           key: haos-kernel-6.18.58-haos-x86_64-v2
@@ -73,7 +73,7 @@ jobs:
 
       - name: Save kernel cache
         if: steps.kernel-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         with:
           path: linux
           key: haos-kernel-6.18.58-haos-x86_64-v2
@@ -378,8 +378,6 @@ jobs:
           )
 
           # mac80211 rate-control API
-          # _rtl_rc_get_highest_rix() already selects rate index 0 for
-          # management/special frames, so the removed private helper is redundant.
           replace(
               "rc.c",
               """	if (rate_control_send_low(sta, priv_sta, txrc))
@@ -516,7 +514,7 @@ jobs:
           tar -czf rtl8191su-haos-package.tar.gz package
 
       - name: Upload installation package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: rtl8191su-haos-package
           path: rtl8191su-haos-package.tar.gz
